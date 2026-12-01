@@ -89,9 +89,6 @@ export function Shell({ children }: { children: ReactNode }) {
           <a href="/about">About</a>
           <a href="/contact">Contact</a>
           <InstallButton onDone={() => setMenu(false)} />
-          <a className="nav-end" href={SOURCE_URL}>
-            GitHub
-          </a>
         </nav>
         <ProfileMenu />
       </header>
@@ -108,7 +105,7 @@ export function Shell({ children }: { children: ReactNode }) {
           <a href="/privacy">Privacy</a>
           <Link href="/status">Status</Link>
           <a href="/llms.txt">llms.txt</a>
-          <a href={SOURCE_URL}>Source</a>
+          <a href={SOURCE_URL}>GitHub</a>
         </span>
       </footer>
 

@@ -140,7 +140,6 @@ function pageShell({ title, description, canonical, bodyHtml, jsonLd, markdownHr
           <a href="/sandbox#how-to-play">How to play</a>
           <a href="/about"${current("/about")}>About</a>
           <a href="/contact"${current("/contact")}>Contact</a>
-          <a class="nav-end" href="https://github.com/KarthikSubramanian07/Cabal">GitHub</a>
         </nav>
       </header>
       <main class="prose" id="main" tabindex="-1">
@@ -156,7 +155,7 @@ ${bodyHtml}
           <a href="/privacy">Privacy</a>
           <a href="/status">Status</a>
           <a href="/llms.txt">llms.txt</a>
-          <a href="https://github.com/KarthikSubramanian07/Cabal">Source</a>
+          <a href="https://github.com/KarthikSubramanian07/Cabal">GitHub</a>
         </span>
       </footer>
     </div>
@@ -324,7 +323,6 @@ function enrichIndexHtml() {
             <button type="button">How to play</button>
             <a href="/about">About</a>
             <a href="/contact">Contact</a>
-            <a class="nav-end" href="https://github.com/KarthikSubramanian07/Cabal">GitHub</a>
           </nav>
           <div class="player-menu"><button type="button" class="player-button" aria-expanded="false"><span class="player-seal empty" aria-hidden="true"></span><span class="player-name">Your account</span></button></div>
         </header>
