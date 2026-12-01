@@ -353,7 +353,7 @@ test.describe("phone layout", () => {
     const nav = page.getByRole("navigation", { name: "Site" });
     await expect(nav).toBeHidden();
     await page.getByRole("button", { name: "Menu" }).click();
-    for (const name of ["Sandbox", "About", "Contact", "GitHub"]) await expect(nav.getByRole("link", { name })).toBeVisible();
+    for (const name of ["Sandbox", "About", "Contact"]) await expect(nav.getByRole("link", { name })).toBeVisible();
     await expect(nav.getByRole("button", { name: "How to play" })).toBeVisible();
     expect(await smallTargets(page)).toEqual([]);
     await page.keyboard.press("Escape");

@@ -30,6 +30,8 @@ test.describe("the status page", () => {
     if (OUT) await page.screenshot({ path: `${OUT}/${info.project.name}-status-ok.png`, fullPage: true });
     // The footer leads here from every page.
     await page.goto("/ledger");
+    await expect(page.getByRole("banner").getByRole("link", { name: "GitHub" })).toHaveCount(0);
+    await expect(page.getByRole("contentinfo").getByRole("link", { name: "GitHub" })).toHaveAttribute("href", "https://github.com/KarthikSubramanian07/Cabal");
     await page.getByRole("contentinfo").getByRole("link", { name: "Status" }).click();
     await expect(page).toHaveURL(/\/status$/);
   });

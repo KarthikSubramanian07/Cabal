@@ -62,10 +62,6 @@
   border-radius: 0;
 }
 
-.topbar nav .nav-end {
-  margin-left: auto;
-}
-
 .table {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 360px;

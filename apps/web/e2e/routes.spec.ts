@@ -117,7 +117,9 @@ test.describe("routes", () => {
       });
       expect(bar).toEqual({ background: "rgb(18, 17, 16)", rule: "rgb(217, 79, 48)" });
       // The same links, in the same order, as the app's own top bar.
-      await expect(banner.getByRole("navigation", { name: "Site" }).locator("a")).toHaveText(["Games", "Ledger", "Sandbox", "How to play", "About", "Contact", "GitHub"]);
+      await expect(banner.getByRole("navigation", { name: "Site" }).locator("a")).toHaveText(["Games", "Ledger", "Sandbox", "How to play", "About", "Contact"]);
+      // The source link lives in the footer, not the top bar.
+      await expect(page.getByRole("contentinfo").getByRole("link", { name: "GitHub" })).toHaveAttribute("href", "https://github.com/KarthikSubramanian07/Cabal");
       // A static page, not the app: no script runs here.
       expect(await page.locator("script[src]").count()).toBe(0);
       const heading = page.getByRole("heading", { level: 1 });
