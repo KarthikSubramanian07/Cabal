@@ -4,7 +4,6 @@
  */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import Anthropic from "@anthropic-ai/sdk";
 import { Game, mapInfo, ready } from "@cabal/engine";
 import { beforeAll, describe, expect, it } from "vitest";
 import { PRICES, costMicros, maxCallCostMicros } from "./cost.js";
@@ -15,7 +14,7 @@ import {
   type Decision,
   MAX_INPUT_TOKENS,
   MAX_OUTPUT_TOKENS,
-  MAX_PROMPT_BYTES,
+  MAX_PROMPT_BYTES, MessagesClient,
   MEMORY_LIMITS,
   Player,
   validateOrders,
@@ -208,7 +207,7 @@ describe("cost", () => {
 /** A client whose HTTP layer is a function, so the exact request the SDK sends can be read. */
 function claude(reply: (body: Record<string, unknown>) => { status?: number; json: unknown } | Promise<never>, options: { effort?: "high" } = {}) {
   const requests: { url: string; headers: Headers; body: Record<string, unknown> }[] = [];
-  const client = new Anthropic({
+  const client = new MessagesClient({
     apiKey: "test-key",
     maxRetries: 0,
     fetch: async (url, init) => {

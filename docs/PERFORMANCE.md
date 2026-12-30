@@ -248,6 +248,10 @@ instantiation 1, first game 1, first adjudication 2, first request 59, start wit
 to results 44. The engine figures are unchanged; the request figures are inside the runner's spread
 (the first request ranged from 45 to 197 across the seven runs).
 
+The Claude player uses a client with the Messages API alone (`MessagesClient` in `packages/agents`),
+because the full SDK client attaches every resource and the Worker ships them all. With SDK 1.25.0
+that is the difference between 857,554 and 695,199 bytes gzip, measured on a local dry run.
+
 Engine start-up is not the expensive part of a fresh room: together the three parts are about 12 ms
 of a first request that takes about 90 locally. The JavaScript bundle (zod above all) and
 Durable Object creation are larger, which is what the Worker bundle gate watches.
