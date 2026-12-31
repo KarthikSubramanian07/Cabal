@@ -9,8 +9,9 @@
  * puts it back, so whoever runs the player can keep it between turns. A server that builds a
  * fresh player for every turn stores it; a long-lived client just keeps the object.
  */
-import Anthropic from "@anthropic-ai/sdk";
+import { APIConnectionTimeoutError, APIError, BaseAnthropic } from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
+import { type Message, Messages, type TextBlock } from "@anthropic-ai/sdk/resources/messages";
 import type { LegalOrders } from "@cabal/engine";
 import { z } from "zod";
 import { type Usage, costMicros } from "./cost.js";
@@ -125,7 +126,7 @@ export interface ClaudeBrainOptions {
    * cap reserves the worst case of one request per decision, and a retry would be a second bill.
    */
   maxRetries?: number;
-  client?: Anthropic;
+  client?: MessagesClient;
 }
 
 export interface EffortPlan {
@@ -178,16 +179,24 @@ export function requestKind(kind: "M" | "R" | "A", step: Step): keyof EffortPlan
 
 const DecisionFormat = zodOutputFormat(Decision);
 
+/**
+ * The SDK client with the Messages API alone. The full `Anthropic` client attaches every resource,
+ * and the Worker would ship all of them (docs/PERFORMANCE.md, the Worker bundle budget).
+ */
+export class MessagesClient extends BaseAnthropic {
+  messages = new Messages(this);
+}
+
 /** Claude through structured outputs, adaptive thinking on, the static prefix cached. */
 export class ClaudeBrain implements Brain {
-  private client: Anthropic;
+  private client: MessagesClient;
   readonly model: string;
   private effort: EffortPlan;
 
   constructor(opts: ClaudeBrainOptions = {}) {
     this.client =
       opts.client ??
-      new Anthropic({
+      new MessagesClient({
         ...(opts.apiKey ? { apiKey: opts.apiKey } : {}),
         timeout: opts.timeoutMs ?? CLAUDE_TIMEOUT_MS,
         // One decision is one request, so the reservation made for it bounds what it can cost.
@@ -206,7 +215,7 @@ export class ClaudeBrain implements Brain {
       throw new BrainFailure(`prompt is ${promptBytes} bytes, over the ${MAX_PROMPT_BYTES} its cost cap assumes`, "no", null, this.model);
     }
     const kind = requestKind(request.kind, request.step);
-    let response: Anthropic.Message;
+    let response: Message;
     try {
       // `create`, not `parse`: a reply that fails to parse must still report what it cost.
       response = await this.client.messages.create({
@@ -219,10 +228,10 @@ export class ClaudeBrain implements Brain {
         messages: [{ role: "user", content: request.prompt }],
       });
     } catch (error) {
-      if (error instanceof Anthropic.APIConnectionTimeoutError) {
+      if (error instanceof APIConnectionTimeoutError) {
         throw new BrainFailure("the model timed out", "unknown", null, this.model);
       }
-      if (error instanceof Anthropic.APIError) {
+      if (error instanceof APIError) {
         // A request the API rejected is not billed. Anything else (a 5xx, a dropped connection) may
         // have run to completion on the far side, so it is never claimed to be free.
         const status = typeof error.status === "number" ? error.status : null;
@@ -241,7 +250,7 @@ export class ClaudeBrain implements Brain {
       // A refusal, or an answer cut off by the output allowance: there is no decision to read.
       throw new BrainFailure(`no decision (stop_reason ${response.stop_reason})`, "yes", usage, this.model);
     }
-    const text = response.content.find((block): block is Anthropic.TextBlock => block.type === "text")?.text;
+    const text = response.content.find((block): block is TextBlock => block.type === "text")?.text;
     let parsed: ReturnType<typeof Decision.safeParse> | undefined;
     try {
       parsed = Decision.safeParse(JSON.parse(text ?? ""));
