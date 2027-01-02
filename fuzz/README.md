@@ -24,7 +24,9 @@ The record target turns bytes into orders of every kind, legal or not, for any p
 any province, plays up to twelve phases with them, and requires the game it recorded to
 verify clean, replay to the same position and read back the same rulings after a resume. Inputs are bounded to keep
 individual runs useful. The scheduled Stress workflow runs each target separately
-for 600 seconds and uploads crash artifacts even on failure.
+for 600 seconds and uploads crash artifacts even on failure. It starts from
+the seeds here and from what earlier nights found, which it minimises (`cargo fuzz cmin`)
+and keeps in the Actions cache, never in the repository.
 
 Named seed inputs are versioned. Automatically discovered SHA-1-named inputs,
 crash artifacts, and coverage output stay local; no existing corpus files are
