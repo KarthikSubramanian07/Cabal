@@ -2173,6 +2173,7 @@ export class GameRoom extends DurableObject<Env> {
       if (extended) {
         this.sql.exec("INSERT INTO phase_extensions (phase, used) VALUES (?, 1) ON CONFLICT(phase) DO UPDATE SET used = 1", phase);
         meta.deadlineAt = Math.max(Date.now(), meta.deadlineAt ?? Date.now()) + meta.settings.extendSeconds * 1000;
+        this.touchListing();
         this.broadcast({ t: "deadline", p: { serverTime: Date.now(), phase, deadlineAt: meta.deadlineAt } }, "ALL");
       }
       // A request already on record changes nothing, so it is acknowledged and not announced again.
@@ -2923,6 +2924,7 @@ export class GameRoom extends DurableObject<Env> {
           meta.gracePhase = phase;
           meta.graceFrom = Date.now();
           meta.deadlineAt = Date.now() + meta.settings.graceSeconds * 1000;
+          this.touchListing();
           this.broadcast({ t: "deadline", p: { serverTime: Date.now(), phase, deadlineAt: meta.deadlineAt, grace: true } }, "ALL");
         });
         this.log("grace_started", { late: late.map((s) => s.power), deadlineAt: meta.deadlineAt });

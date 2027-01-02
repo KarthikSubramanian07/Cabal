@@ -18,6 +18,7 @@ import {
   fireAlarm,
   holdAndReady,
   inRoom,
+  index,
   inviteSubstitute,
   join,
   joinRaw,
@@ -799,6 +800,22 @@ describe("deadlines", () => {
     await sql(ann.gameId, "DELETE FROM phase_extensions");
     a.send({ t: "extend", p: { phase: "S1901M" } });
     expect((await a.next("error")).p.code).toBe("seat_inactive");
+  });
+
+  it("lists a public game under its new deadline when it is extended or given grace", async () => {
+    const ann = await create("Ann", { aiFill: true, pacing: "daily", visibility: "public" });
+    await start(ann);
+    const listed = async () => (await index().listListings({ status: "active", now: Date.now(), limit: 100 })).find((g) => g.gameId === ann.gameId)?.deadlineAt;
+    const upToDate = async () => (await listed()) === (await summary(ann.gameId)).deadlineAt;
+    const a = await Client.connect(ann.gameId, ann.token);
+    await a.next("welcome");
+    await until(upToDate, "the listing of the started game");
+    a.send({ t: "extend", p: { phase: "S1901M" } });
+    await a.next("extend.ack");
+    await until(upToDate, "the extended deadline on the listing", 2000);
+    await deadlineIn(ann.gameId, 40);
+    await a.next("deadline", (m) => m.p.grace === true);
+    await until(upToDate, "the grace deadline on the listing", 2000);
   });
 
   it("makes rulebook press an option: press stays open in retreats unless the game asks otherwise", async () => {
