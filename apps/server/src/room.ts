@@ -135,6 +135,8 @@ export const LIMITS = {
   spectators: 200,
   /** Sockets one seat may hold open (several tabs and devices). */
   socketsPerSeat: 8,
+  /** A socket not heard from for this long is taken for dead first. Clients ping every 25 s, a background tab every minute. */
+  silentMs: 150_000,
   /** Extra seat tokens a signed-in player may hold for one seat (one per device). */
   tokensPerSeat: 8,
   /** Stored broadcast frames kept for `sync`: frames numbered this far behind the newest are gone. */
@@ -1611,16 +1613,37 @@ export class GameRoom extends DurableObject<Env> {
       ws.close(4401, "bad token");
       return;
     }
-    if (this.socketsOf(power, ws).length >= LIMITS.socketsPerSeat) {
-      this.send(ws, { t: "error", id, p: { code: "too_many_sockets", message: "this seat has too many open connections" } });
-      ws.close(4429, "too many sockets");
-      return;
-    }
+    this.makeWay(power, ws);
     const arrived = this.socketsOf(power).length === 0;
     ws.serializeAttachment({ ...(ws.deserializeAttachment() as Attachment | null), power } satisfies Attachment);
     this.presenceChanged();
     this.send(ws, { t: "welcome", id, p: this.welcome(power) });
     if (arrived) this.announcePresence();
+  }
+
+  /**
+   * Room for one more socket on a full seat. A dropped connection can stay open here long after
+   * its device has gone, so refusing the newest would lock a player out of their own seat. The
+   * oldest socket that has stopped sending keepalives goes, or the oldest of all when every one
+   * still does. Its client does not dial again after 4429, so tabs never push each other out in turn.
+   */
+  private makeWay(power: PowerName, arriving: WebSocket): void {
+    const held = this.socketsOf(power, arriving);
+    if (held.length < LIMITS.socketsPerSeat) return;
+    const quietSince = Date.now() - LIMITS.silentMs;
+    const [evict] = held
+      .map((ws) => {
+        const at = (ws.deserializeAttachment() as Attachment | null)?.at ?? 0;
+        const heard = Math.max(at, this.ctx.getWebSocketAutoResponseTimestamp(ws)?.getTime() ?? 0);
+        return { ws, at, silent: heard < quietSince };
+      })
+      .sort((a, b) => Number(b.silent) - Number(a.silent) || a.at - b.at);
+    this.send(evict!.ws, { t: "error", p: { code: "too_many_sockets", message: "this seat has too many open connections; this one made way for a newer one" } });
+    try {
+      evict!.ws.close(4429, "too many sockets");
+    } catch {
+      // already closed
+    }
   }
 
   private welcome(power: PowerName | null): Extract<ServerMessage, { t: "welcome" }>["p"] {

@@ -41,7 +41,7 @@ Province codes are three letters. Coasts are `/NC`, `/SC`, `/EC`, `/WC`. Parsing
 
 ## Connecting
 
-Open `GET /api/games/:id/ws`. The socket is a spectator at once and receives a `welcome` with `power: null`. A player then sends `hello { token }` as the first frame, which binds the socket to the seat and is answered with that seat's `welcome`. Seat tokens never appear in a URL: a `?token=` query is refused with 400. A bad token gets `error bad_token` and close code 4401. When a seat changes hands its open sockets are closed with code 4001. A ninth socket for one seat is closed with 4429. A client should not reconnect after 4001, 4401 or 4429.
+Open `GET /api/games/:id/ws`. The socket is a spectator at once and receives a `welcome` with `power: null`. A player then sends `hello { token }` as the first frame, which binds the socket to the seat and is answered with that seat's `welcome`. Seat tokens never appear in a URL: a `?token=` query is refused with 400. A bad token gets `error bad_token` and close code 4401. When a seat changes hands its open sockets are closed with code 4001. A seat holds eight sockets: a ninth is let in, and the seat's oldest socket that has sent no keepalive for 150 seconds (or, when all have, its oldest) is sent `error too_many_sockets` and closed with 4429 to make way. A client should not reconnect by itself after 4001, 4401 or 4429.
 
 A room holds 200 sockets that have not bound to a seat. It never refuses a new connection for that reason, because a player's socket starts unbound too: the oldest unbound socket is sent `error spectator_evicted` and closed with 4408 to make way. A spectator closed with 4408 may reconnect.
 
