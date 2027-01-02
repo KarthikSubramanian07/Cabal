@@ -28,6 +28,9 @@ jobs:
       fail-fast: false
       matrix:
         target: [parser, movement, saved, validate, record]
+    env:
+      TARGET: ${{ matrix.target }}
+      MAX_LEN: ${{ matrix.target == 'saved' && 16384 || 4096 }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -40,7 +43,24 @@ jobs:
       - uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2
         with:
           tool: cargo-fuzz
-      - run: cargo +nightly fuzz run ${{ matrix.target }} --target x86_64-unknown-linux-gnu -- -max_total_time=600 -max_len=${{ matrix.target == 'saved' && 16384 || 4096 }}
+      # What earlier nights found, kept apart from the versioned seeds. Every key is new, so each
+      # successful night saves its own copy; GitHub drops copies nobody has read for a week.
+      - uses: actions/cache@v6
+        with:
+          path: fuzz/found/${{ matrix.target }}
+          key: fuzz-found-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-found-${{ matrix.target }}-
+      - run: mkdir -p "fuzz/found/$TARGET"
+      # New inputs go to the first directory named.
+      - run: cargo +nightly fuzz run "$TARGET" "fuzz/found/$TARGET" "fuzz/corpus/$TARGET" --target x86_64-unknown-linux-gnu -- -max_total_time=600 -max_len="$MAX_LEN"
+      # Keep only the smallest set that reaches the same code, and start over from the seeds should
+      # even that outgrow a few thousand small files.
+      - name: Minimise what was found
+        run: |
+          cargo +nightly fuzz cmin "$TARGET" "fuzz/found/$TARGET" --target x86_64-unknown-linux-gnu -- -max_len="$MAX_LEN"
+          size=$(du -sm "fuzz/found/$TARGET" | cut -f1)
+          echo "$(find "fuzz/found/$TARGET" -type f | wc -l) inputs, $size MB"
+          if [ "$size" -gt 64 ]; then find "fuzz/found/$TARGET" -type f -delete; fi
       - uses: actions/upload-artifact@v7
         if: always()
         with:

@@ -37,6 +37,11 @@ export interface RequestFacts {
   accept: string;
 }
 
+/** Whether a path names a file by its content, so that any copy of it is the right one. */
+export function hashed(path: string): boolean {
+  return path.startsWith("/assets/");
+}
+
 /** True when the request asks for Markdown ahead of HTML. */
 function prefersMarkdown(accept: string): boolean {
   const md = /text\/markdown/i.exec(accept);
@@ -59,7 +64,7 @@ export function classify(req: RequestFacts, origin: string): Strategy {
   if (path === "/sw.js") return "pass";
   if (prefersMarkdown(req.accept)) return "pass";
   if (req.mode === "navigate") return "navigate";
-  if (path.startsWith("/assets/")) return "asset";
+  if (hashed(path)) return "asset";
   if (SHELL_FILES.includes(path)) return "static";
   return "pass";
 }

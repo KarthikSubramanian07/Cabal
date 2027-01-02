@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { Game, POWERS, mapInfo, ready } from "@cabal/engine";
 import { beforeAll, describe, expect, it } from "vitest";
 import { type Brain, BrainFailure, CLAUDE_TIMEOUT_MS, ClaudeBrain, Player } from "../player.js";
+import { PRICES } from "../cost.js";
 import { ArenaUsageError, arenaClaude, arenaPlayers, parseArenaArgs, runCap } from "./config.js";
 
 beforeAll(async () => {
@@ -51,6 +52,12 @@ describe("pnpm arena options", () => {
     expect(() => parse("--claude FRANCE --budget 500", KEY)).toThrow(/--budget/);
     expect(() => parse("--budget 1", KEY)).toThrow(/bot seats are free/);
     expect(() => parse("--claude NARNIA --budget 1", KEY)).toThrow(/unknown power/);
+  });
+
+  it("refuses a paid run on a model it has no price for, since its budget could not hold", () => {
+    expect(() => parse("--claude FRANCE --budget 1 --model claude-unheard-of", KEY)).toThrow(/no price for claude-unheard-of/);
+    expect(() => parse("--claude FRANCE --budget 1 --model toString", KEY)).toThrow(ArenaUsageError);
+    for (const model of Object.keys(PRICES)) expect(parse(`--claude FRANCE --budget 1 --model ${model}`, KEY).model).toBe(model);
   });
 
   it("rejects bad numbers and contradictory servers", () => {

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readDraft, writeDraft } from "../room/drafts.js";
-import { forgetSeat, forgetSeatsOf, listSeats, readName, readSeat, saveName, saveSeat } from "./seats.js";
+import { forgetSeat, forgetSeatsOf, listSeats, readSeat, saveSeat } from "./seats.js";
 
 class MemoryStorage implements Storage {
   private map = new Map<string, string>();
@@ -87,12 +87,6 @@ describe("seats kept on this device", () => {
     expect(readDraft("ABCDEF", "FRANCE", "S1901M")).not.toBeNull();
   });
 
-  it("remembers the name the player sat down under", () => {
-    expect(readName()).toBe("");
-    saveName("  Ada ");
-    expect(readName()).toBe("Ada");
-  });
-
   it("carries on when storage is unavailable", () => {
     vi.stubGlobal("localStorage", {
       getItem() {
@@ -112,7 +106,6 @@ describe("seats kept on this device", () => {
     expect(saveSeat({ gameId: "K7Q2XZ", power: "FRANCE", token: TOKEN, name: "Ada" })).toBe(false);
     expect(readSeat("K7Q2XZ")).toBeNull();
     expect(listSeats()).toEqual([]);
-    expect(readName()).toBe("");
     expect(() => forgetSeat("K7Q2XZ")).not.toThrow();
   });
 });

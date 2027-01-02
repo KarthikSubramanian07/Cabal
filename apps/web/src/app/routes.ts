@@ -58,10 +58,3 @@ export function matchRoute(pathname: string): RouteMatch | null {
   }
   return null;
 }
-
-/** Build a path for a route, for links. */
-export function pathFor(name: RouteName, params: Record<string, string> = {}): string {
-  const route = ROUTES.find((r) => r.name === name);
-  if (!route) return "/";
-  return route.pattern.replace(/:([a-z]+)/g, (_, key: string) => encodeURIComponent(params[key] ?? ""));
-}

@@ -9,8 +9,8 @@ import { type LedgerResponse, PROTOCOL_VERSION, type PressPage, type ReplayExten
 import { LIMITS } from "../src/room.js";
 import { Client, POWERS, create, holdAndReady, inRoom, join, nextIp, sql, start, summary, until } from "./helpers.js";
 
-const get = (path: string, token?: string) =>
-  SELF.fetch(`http://cabal${path}`, { headers: { "cf-connecting-ip": nextIp(), ...(token ? { authorization: `Bearer ${token}` } : {}) } });
+const get = (path: string, token?: string, headers: Record<string, string> = {}) =>
+  SELF.fetch(`http://cabal${path}`, { headers: { ...headers, "cf-connecting-ip": nextIp(), ...(token ? { authorization: `Bearer ${token}` } : {}) } });
 
 async function twoPlayers(settings: Record<string, unknown> = {}) {
   const ann = await create("Ann", { aiFill: true, readyAdvance: true, ...settings });
@@ -180,6 +180,26 @@ describe("what a welcome carries", () => {
     expect(watching.p).toMatchObject({ power: null, orders: [], defaults: [], host: ann.power });
   });
 
+  it("spares a socket opened for a seat the spectator's welcome, and still turns a bad token away", async () => {
+    const ann = await create("Ann");
+    const open = async () => {
+      const res = await get(`/api/games/${ann.gameId}/ws?seat=1`, undefined, { upgrade: "websocket" });
+      expect(res.status).toBe(101);
+      // Not marked as seated, so a spectator's welcome would be seen here.
+      return new Client(res.webSocket!, false);
+    };
+    const seated = await open();
+    seated.send({ t: "hello", id: "h1", p: { token: ann.token } });
+    const first = await seated.next("welcome");
+    expect(first).toMatchObject({ id: "h1", p: { power: ann.power } });
+    expect(seated.has("welcome")).toBe(false);
+
+    const forged = await open();
+    forged.send({ t: "hello", p: { token: `${ann.gameId}.FRANCE.${"0".repeat(48)}` } });
+    expect((await forged.next("error")).p.code).toBe("bad_token");
+    expect((await forged.untilClosed()).code).toBe(4401);
+  });
+
   it("lists every resolved phase with the centres it left, in the welcome, the results frame and the summary", async () => {
     const { ann, a, b, annUnits, bobUnits } = await twoPlayers();
     b.send({ t: "orders.set", p: { phase: "S1901M", orders: bobUnits.map((u) => `${u} H`) } });
@@ -260,6 +280,20 @@ describe("table talk and press history", () => {
     expect((await page(`?with=${third}`, ann.token)).press).toEqual([]);
     expect((await get(`/api/games/${ann.gameId}/press?with=NOBODY`)).status).toBe(400);
     expect((await get(`/api/games/${ann.gameId}/press?token=${ann.token}`)).status).toBe(400);
+  });
+
+  it("answers a private dispatch with its id only on the socket that sent it, live and on replay", async () => {
+    const { ann, bob, a } = await twoPlayers();
+    const tab = await Client.connect(ann.gameId, ann.token);
+    await tab.next("welcome");
+    a.send({ t: "press.send", id: "c3", p: { to: bob.power, body: "between us" } });
+    const sent = await a.next("press");
+    const copy = await tab.next("press");
+    expect(sent.id).toBe("c3");
+    expect(copy.id).toBeUndefined();
+    expect(copy).toEqual({ t: "press", seq: sent.seq, p: sent.p });
+    tab.send({ t: "sync", p: { since: sent.seq! - 1 } });
+    expect(await tab.next("press")).toEqual(copy);
   });
 
   it("counts unread press per thread from the seat's read markers", async () => {

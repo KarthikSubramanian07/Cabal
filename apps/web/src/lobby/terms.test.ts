@@ -67,8 +67,8 @@ describe("terms of a table", () => {
 
 describe("talking to the server", () => {
   it("opens the socket on this origin, upgraded to wss on https", () => {
-    expect(socketUrl("K7Q2XZ", { protocol: "https:", host: "playcabal.pages.dev" })).toBe("wss://playcabal.pages.dev/api/games/K7Q2XZ/ws");
-    expect(socketUrl("K7Q2XZ", { protocol: "http:", host: "localhost:4173" })).toBe("ws://localhost:4173/api/games/K7Q2XZ/ws");
+    expect(socketUrl("K7Q2XZ", false, { protocol: "https:", host: "playcabal.pages.dev" })).toBe("wss://playcabal.pages.dev/api/games/K7Q2XZ/ws");
+    expect(socketUrl("K7Q2XZ", true, { protocol: "http:", host: "localhost:4173" })).toBe("ws://localhost:4173/api/games/K7Q2XZ/ws?seat=1");
   });
 
   it("turns failures into sentences a player can act on", () => {

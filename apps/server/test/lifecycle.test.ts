@@ -11,14 +11,18 @@ import {
   Client,
   POWERS,
   type Seat,
+  call,
   create,
+  createAs,
   deadlineIn,
   fireAlarm,
   holdAndReady,
   inRoom,
+  index,
   inviteSubstitute,
   join,
   joinRaw,
+  newPlayer,
   sleep,
   sql,
   start,
@@ -33,6 +37,14 @@ import {
 
 const seatOf = async (gameId: string, power: string) => (await summary(gameId)).seats.find((s) => s.power === power)!;
 const phaseCount = async (gameId: string) => (await sql<{ n: number }>(gameId, "SELECT COUNT(*) AS n FROM phases"))[0]!.n;
+
+/** Deliver the alarm of a lobby that has stood for more than a week. */
+async function expireLobby(gameId: string) {
+  await inRoom(gameId, (room) => {
+    (room.meta as unknown as { createdAt: number }).createdAt = Date.now() - 8 * 24 * 3600_000;
+  });
+  expect(await fireAlarm(gameId)).toBe(true);
+}
 
 /**
  * Ann and Bob with five AI seats. Ann holds and readies through `misses` movement phases while Bob
@@ -187,11 +199,24 @@ describe("games nobody is playing", () => {
     const ann = await create("Ann");
     const armed = await inRoom(ann.gameId, (_room, state) => state.storage.getAlarm());
     expect(armed! - Date.now()).toBeGreaterThan(6 * 24 * 3600_000);
-    await inRoom(ann.gameId, (room) => {
-      (room.meta as unknown as { createdAt: number }).createdAt = Date.now() - 8 * 24 * 3600_000;
-    });
-    expect(await fireAlarm(ann.gameId)).toBe(true);
+    await expireLobby(ann.gameId);
     expect(await summary(ann.gameId)).toMatchObject({ status: "abandoned", finished: { reason: "lobby_expired" } });
+  });
+
+  it("tells the index when a lobby expires, so it leaves its player's games in play", async () => {
+    const ann = await newPlayer();
+    const table = await createAs(ann.secret);
+    const listed = async () => ((await (await call("/api/me/games", ann.secret)).json()) as { games: { gameId: string; status: string }[] }).games;
+    await until(async () => (await listed()).some((g) => g.gameId === table.gameId && g.status === "playing"), "the seat on the player's list");
+    await expireLobby(table.gameId);
+    await until(async () => (await listed()).some((g) => g.gameId === table.gameId && g.status === "abandoned"), "the game to leave play");
+  });
+
+  it("tells the index nothing about an expired lobby it never heard of", async () => {
+    const ann = await create("Ann");
+    await expireLobby(ann.gameId);
+    expect((await summary(ann.gameId)).status).toBe("abandoned");
+    expect(await inRoom(ann.gameId, (room) => room.kv.get("registry-outbox"))).toBeUndefined();
   });
 });
 
@@ -775,6 +800,22 @@ describe("deadlines", () => {
     await sql(ann.gameId, "DELETE FROM phase_extensions");
     a.send({ t: "extend", p: { phase: "S1901M" } });
     expect((await a.next("error")).p.code).toBe("seat_inactive");
+  });
+
+  it("lists a public game under its new deadline when it is extended or given grace", async () => {
+    const ann = await create("Ann", { aiFill: true, pacing: "daily", visibility: "public" });
+    await start(ann);
+    const listed = async () => (await index().listListings({ status: "active", now: Date.now(), limit: 100 })).find((g) => g.gameId === ann.gameId)?.deadlineAt;
+    const upToDate = async () => (await listed()) === (await summary(ann.gameId)).deadlineAt;
+    const a = await Client.connect(ann.gameId, ann.token);
+    await a.next("welcome");
+    await until(upToDate, "the listing of the started game");
+    a.send({ t: "extend", p: { phase: "S1901M" } });
+    await a.next("extend.ack");
+    await until(upToDate, "the extended deadline on the listing", 2000);
+    await deadlineIn(ann.gameId, 40);
+    await a.next("deadline", (m) => m.p.grace === true);
+    await until(upToDate, "the grace deadline on the listing", 2000);
   });
 
   it("makes rulebook press an option: press stays open in retreats unless the game asks otherwise", async () => {

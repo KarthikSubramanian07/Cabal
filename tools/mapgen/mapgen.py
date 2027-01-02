@@ -392,6 +392,31 @@ def drawn_adjacency(geoms: dict):
 
 # ------------------------------------------------------------------ output ----
 
+def packed(numbers) -> str:
+    """SVG path numbers in as few characters as they can be told apart in: `-0.5 0.25 3` is `-.5.25 3`."""
+    out, last = "", ""
+    for n in numbers:
+        text = f"{n:g}".replace("0.", ".", 1) if abs(n) < 1 else f"{n:g}"
+        if last and not (text[0] == "-" or (text[0] == "." and "." in last)):
+            out += " "
+        out += text
+        last = text
+    return out
+
+
+def subpath(pts) -> tuple[str, bool]:
+    """One ring or line as a start and relative steps, and whether it has any steps."""
+    steps = []
+    prev = pts[0]
+    for p in pts[1:]:
+        dx, dy = round(p[0] - prev[0], 1), round(p[1] - prev[1], 1)
+        if dx == 0 and dy == 0:
+            continue
+        steps += (dx, dy)
+        prev = (prev[0] + dx, prev[1] + dy)
+    return f"M{packed(pts[0])}" + (f"l{packed(steps)}" if steps else ""), bool(steps)
+
+
 def path_d(g) -> str:
     parts = []
     polys = g.geoms if isinstance(g, MultiPolygon) else [g]
@@ -402,15 +427,7 @@ def path_d(g) -> str:
             pts = np.round(np.asarray(ring.coords)[:-1], 1)
             if len(pts) < 3:
                 continue
-            seg = [f"M{pts[0][0]:g} {pts[0][1]:g}"]
-            prev = pts[0]
-            for p in pts[1:]:
-                dx, dy = round(p[0] - prev[0], 1), round(p[1] - prev[1], 1)
-                if dx == 0 and dy == 0:
-                    continue
-                seg.append(f"l{dx:g} {dy:g}")
-                prev = np.array([prev[0] + dx, prev[1] + dy])
-            parts.append("".join(seg) + "z")
+            parts.append(subpath(pts)[0] + "z")
     return "".join(parts)
 
 
@@ -420,19 +437,9 @@ def line_d(g) -> str:
     for line in lines:
         if line.is_empty or line.geom_type not in ("LineString", "LinearRing"):
             continue
-        pts = np.round(np.asarray(line.coords), 1)
-        if len(pts) < 2:
-            continue
-        seg = [f"M{pts[0][0]:g} {pts[0][1]:g}"]
-        prev = pts[0]
-        for p in pts[1:]:
-            dx, dy = round(p[0] - prev[0], 1), round(p[1] - prev[1], 1)
-            if dx == 0 and dy == 0:
-                continue
-            seg.append(f"l{dx:g} {dy:g}")
-            prev = np.array([prev[0] + dx, prev[1] + dy])
-        if len(seg) > 1:
-            parts.append("".join(seg))
+        d, drawn = subpath(np.round(np.asarray(line.coords), 1))
+        if drawn:
+            parts.append(d)
     return "".join(parts)
 
 

@@ -578,7 +578,7 @@ export function Board({
     return () => observer.disconnect();
   }, [full]);
 
-  // The map is 380 KB of outlines. Handing it to the browser in one piece freezes a phone for
+  // The map is 290 KB of outlines. Handing it to the browser in one piece freezes a phone for
   // a moment, so it is drawn in passes, a frame apart: sea and half the land, the rest of
   // the land, the coastline, then sea lanes, centres and pieces, then the province codes.
   const [pass, setPass] = useState(0);
@@ -864,13 +864,14 @@ export function Board({
     e.preventDefault();
     zoomBy(Math.exp(-e.deltaY * 0.01), toBoard(e.clientX, e.clientY, view));
   };
+  const framed = measuredFrame !== null;
   useEffect(() => {
     const svg = svgRef.current;
     if (!svg) return;
     const listener = (e: globalThis.WheelEvent) => wheel.current(e);
     svg.addEventListener("wheel", listener, { passive: false });
     return () => svg.removeEventListener("wheel", listener);
-  }, [measuredFrame !== null]);
+  }, [framed]);
 
   const whole = isWholeView(full, frame, view);
 

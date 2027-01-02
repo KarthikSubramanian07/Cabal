@@ -4,8 +4,9 @@
  */
 import { SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
+import { FATAL_CLOSE_CODES } from "@cabal/protocol/client";
 import worker from "../src/index.js";
-import { Client, POWERS, create, join, nextIp, serverEnv, sleep, sql, start, summary } from "./helpers.js";
+import { Client, POWERS, create, inRoom, join, nextIp, serverEnv, sleep, sql, start, summary, until } from "./helpers.js";
 
 describe("privacy", () => {
   it("never delivers private press to a third power or a spectator: live, in a welcome, or through sync", async () => {
@@ -170,17 +171,40 @@ describe("abuse limits", () => {
     expect(noisy.frames.filter((m) => m.t === "error" && m.p.code === "bad_json").length).toBeLessThan(60);
   });
 
-  it("caps the sockets one seat may hold open", async () => {
+  it("caps the sockets one seat may hold open: the newest gets in and the oldest is closed for good", async () => {
     const ann = await create("Ann");
-    const sockets = [];
+    const sockets: Client[] = [];
+    for (let i = 0; i < 9; i++) {
+      const c = await Client.connect(ann.gameId, ann.token);
+      expect((await c.next("welcome")).p.power).toBe(ann.power);
+      sockets.push(c);
+      await sleep(2); // told apart by when they were opened
+    }
+    const oldest = sockets.shift()!;
+    expect((await oldest.next("error")).p.code).toBe("too_many_sockets");
+    // 4429 tells a client not to dial again, so nine tabs cannot push each other out in turn.
+    expect((await oldest.untilClosed()).code).toBe(4429);
+    expect(sockets.every((c) => c.closed === null)).toBe(true);
+    expect(FATAL_CLOSE_CODES).toContain(4429);
+  });
+
+  it("closes a seat's silent socket before an older one that still answers", async () => {
+    const ann = await create("Ann");
+    const sockets: Client[] = [];
     for (let i = 0; i < 8; i++) {
       const c = await Client.connect(ann.gameId, ann.token);
       await c.next("welcome");
       sockets.push(c);
     }
-    const ninth = await Client.connect(ann.gameId, ann.token);
-    expect((await ninth.next("error")).p.code).toBe("too_many_sockets");
-    expect((await ninth.untilClosed()).code).toBe(4429);
+    // All eight were opened long ago, and only the third has said nothing since.
+    await inRoom(ann.gameId, (_room, state) => {
+      for (const ws of state.getWebSockets()) ws.serializeAttachment({ power: ann.power, at: Date.now() - 3600_000 });
+    });
+    for (const c of sockets) if (c !== sockets[2]) c.ws.send("ping");
+    await until(async () => sockets.every((c) => c === sockets[2] || c.pongs > 0), "the pongs");
+    await (await Client.connect(ann.gameId, ann.token)).next("welcome");
+    expect((await sockets[2]!.untilClosed()).code).toBe(4429);
+    expect(sockets.filter((c) => c.closed !== null)).toHaveLength(1);
   });
 
   it("H1: one player's ready frames cannot resolve phases the other players have not readied", async () => {

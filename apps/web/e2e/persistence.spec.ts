@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
-import { expect, test } from "@playwright/test";
+import { type Page, expect, test } from "@playwright/test";
+import { fakeServer, signedIn } from "./api.js";
 import { closeSheet, openSheet, primary, ready, resolveAndContinue, selectPower, tap } from "./helpers.js";
 
 test.describe("saving and loading", () => {
@@ -274,6 +275,79 @@ test.describe("saving and loading", () => {
     // The board is untouched.
     await expect(page.locator("svg.board-live g.unit")).toHaveCount(22);
     await expect(primary(page)).toHaveText("Adjudicate Spring 1901");
+  });
+});
+
+test.describe("a game that is also in the account", () => {
+  /** The account's side of the sync, by the server's rule: the latest write wins, and clearing is a write. */
+  async function accountHolding(page: Page, held: { at: number; body: string | null }, pull: Promise<void> = Promise.resolve()) {
+    const server = await fakeServer(page);
+    const answer = () => ({ prefs: null, prefsAt: null, sandbox: held.body ? { savedAt: held.at, body: held.body } : null });
+    server.on("GET", /^\/api\/me\/sync$/, async () => {
+      const body = answer();
+      await pull;
+      return { body };
+    });
+    server.on("PATCH", /^\/api\/me\/sync$/, (request) => {
+      const sent = (request.postDataJSON() as { sandbox?: { savedAt: number; body: string } | { cleared: number } }).sandbox;
+      const at = !sent ? 0 : "cleared" in sent ? sent.cleared : sent.savedAt;
+      if (sent && at > held.at) Object.assign(held, { at, body: "cleared" in sent ? null : sent.body });
+      return { body: answer() };
+    });
+    return held;
+  }
+
+  /** Play one order, sign the device in, and leave with the save's time set back to `savedAt`. */
+  async function leaveGame(page: Page, savedAt: number): Promise<string> {
+    await ready(page);
+    await tap(page, "PAR");
+    await tap(page, "BUR");
+    await expect.poll(() => page.evaluate(() => localStorage.getItem("cabal.sandbox"))).toContain("A PAR - BUR");
+    await page.goto("/about");
+    await signedIn(page);
+    return page.evaluate((savedAt) => {
+      const body = JSON.stringify({ ...JSON.parse(localStorage.getItem("cabal.sandbox")!), savedAt });
+      localStorage.setItem("cabal.sandbox", body);
+      return body;
+    }, savedAt);
+  }
+
+  const saved = (page: Page) => page.evaluate(() => localStorage.getItem("cabal.sandbox"));
+  /** Going to the background sends whatever is waiting to go up. */
+  const background = (page: Page) =>
+    page.evaluate(() => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+
+  test("opening this device's older copy on a slow line does not replace the newer one in the account", async ({ page }) => {
+    const older = await leaveGame(page, 1000);
+    const newer = older.replace("A PAR - BUR", "A PAR - PIC").replace('"savedAt":1000', '"savedAt":2000');
+    const held = await accountHolding(page, { at: 2000, body: newer }, new Promise(() => undefined));
+    await ready(page);
+    await expect(page.locator(".resume")).toContainText("Saved game restored.");
+    await background(page);
+    await page.waitForTimeout(500);
+    expect(held).toEqual({ at: 2000, body: newer });
+    expect(await saved(page)).toBe(older);
+
+    // A change made here is the newest there is, and goes up.
+    await tap(page, "MAR");
+    await tap(page, "SPA");
+    await expect.poll(() => saved(page)).toContain("A MAR - SPA");
+    await background(page);
+    await expect.poll(() => held.body).toContain("A MAR - SPA");
+  });
+
+  test("a game cleared on another device does not come back to the account when this one opens its copy", async ({ page }) => {
+    const older = await leaveGame(page, 1000);
+    const held = await accountHolding(page, { at: 2000, body: null });
+    await ready(page);
+    await expect(page.locator(".resume")).toContainText("Saved game restored.");
+    await background(page);
+    await page.waitForTimeout(500);
+    expect(held).toEqual({ at: 2000, body: null });
+    expect(await saved(page)).toBe(older);
   });
 });
 

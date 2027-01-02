@@ -1,7 +1,7 @@
 /** What follows a player between devices: settings and the sandbox game, the latest write winning. */
 import { describe, expect, it } from "vitest";
 import { SyncResponse } from "@cabal/protocol";
-import { call, newPlayer, serverEnv } from "./helpers.js";
+import { call, newPlayer, serverEnv, sleep } from "./helpers.js";
 
 const patch = (secret: string, body: unknown) => call("/api/me/sync", secret, { method: "PATCH", body: JSON.stringify(body) });
 const read = async (secret: string) => SyncResponse.parse(await (await call("/api/me/sync", secret)).json());
@@ -40,6 +40,37 @@ describe("syncing between devices", () => {
     expect((await read(me.secret)).sandbox).toBeNull();
     await patch(me.secret, { sandbox: { savedAt: 2500, body: "fresh" } });
     expect((await read(me.secret)).sandbox).toEqual({ savedAt: 2500, body: "fresh" });
+  });
+
+  it("takes a write from a clock far ahead as made now, so it cannot shut out every later one", async () => {
+    const me = await newPlayer();
+    const ahead = Date.now() + 5 * 365 * 24 * 3600_000;
+    const first = SyncResponse.parse(await (await patch(me.secret, { prefs: { at: ahead, value: { sound: true } }, sandbox: { savedAt: ahead, body: "fast" } })).json());
+    expect(first.prefsAt).toBeLessThanOrEqual(Date.now());
+    expect(first.sandbox!.savedAt).toBeLessThanOrEqual(Date.now());
+    await sleep(5);
+    const now = Date.now();
+    await patch(me.secret, { prefs: { at: now, value: { sound: false } }, sandbox: { savedAt: now, body: "right" } });
+    expect(await read(me.secret)).toEqual({ prefs: { sound: false }, prefsAt: now, sandbox: { savedAt: now, body: "right" } });
+    await patch(me.secret, { sandbox: { cleared: ahead } });
+    await sleep(5);
+    await patch(me.secret, { sandbox: { savedAt: Date.now(), body: "after" } });
+    expect((await read(me.secret)).sandbox?.body).toBe("after");
+  });
+
+  it("lets a write through to an account already holding a time far ahead", async () => {
+    const me = await newPlayer();
+    const ahead = Date.now() + 5 * 365 * 24 * 3600_000;
+    await serverEnv
+      .DB!.prepare("INSERT INTO player_sync (player_id, prefs_json, prefs_at, sandbox, sandbox_at) VALUES (?, ?, ?, ?, ?)")
+      .bind(me.player.id, JSON.stringify({ sound: true }), ahead, "stuck", ahead)
+      .run();
+    const before = await read(me.secret);
+    expect(before).toMatchObject({ prefs: { sound: true }, sandbox: { body: "stuck" } });
+    expect(Math.max(before.prefsAt!, before.sandbox!.savedAt)).toBeLessThanOrEqual(Date.now());
+    const now = Date.now();
+    await patch(me.secret, { prefs: { at: now, value: { sound: false } }, sandbox: { savedAt: now, body: "fresh" } });
+    expect(await read(me.secret)).toEqual({ prefs: { sound: false }, prefsAt: now, sandbox: { savedAt: now, body: "fresh" } });
   });
 
   it("takes a long sandbox game but refuses one over the limit, and anything malformed", async () => {

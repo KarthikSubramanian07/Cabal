@@ -225,11 +225,11 @@ async function route(request: Request, env: Env): Promise<Response> {
     // Everything below can wake a room and load the engine, so it shares one per-address limit.
     if (await limited(env.READ_LIMITER, request, "read")) return tooMany();
     if (action === "ws") {
-      // Seat tokens never travel in a URL; a stray query string is not forwarded.
+      // Seat tokens never travel in a URL; nothing else in the query is forwarded.
       if (url.searchParams.has("token")) {
         return withCors(json({ error: "send the seat token in a hello frame, not in the URL" }, 400));
       }
-      return roomFetch(stub, "/ws", request);
+      return roomFetch(stub, url.searchParams.get("seat") === "1" ? "/ws?seat=1" : "/ws", request);
     }
     if (action === "start" && request.method === "POST") {
       return withCors(await roomFetch(stub, "/start", { method: "POST", headers: authorization }));

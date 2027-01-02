@@ -274,7 +274,7 @@ describe("Claude seats", () => {
   it("never lets a slow Claude seat hold a phase: each step has a limit, and then the bot's orders stand", async () => {
     await held(async (gate, open) => {
       // The model does not answer until the phase is over.
-      const { brain, count } = scripted({ gate });
+      const { brain, count, requests } = scripted({ gate });
       const ann = await claudeGame(brain);
       const { a, units } = await seated(ann);
       await until(async () => count("negotiate") > 0, "the talks to start", 20_000);
@@ -312,10 +312,16 @@ describe("Claude seats", () => {
       open();
       await until(async () => (await sql(ann.gameId, "SELECT 1 FROM agent_calls WHERE phase = 'S1901M' AND cost_micros IS NULL")).length === 0, "late calls to settle", 30_000);
       expect((await sources(ann.gameId, "S1901M")).sort()).toEqual([...Array(6).fill("bot"), "human"]);
-      const made = count();
+      // The next phase is open by now and may have made calls of its own: they are not this phase's bill.
+      const made = requests.filter((r) => r.prompt.includes("Phase S1901M.")).length;
       expect(made).toBeGreaterThan(0);
       expect((await sql<{ n: number }>(ann.gameId, "SELECT SUM(cost_micros) AS n FROM agent_calls WHERE phase = 'S1901M'"))[0]!.n).toBe(made * CALL_COST);
-      expect((await meta(ann.gameId)).claudeSpentMicros).toBe(made * CALL_COST);
+      // The game's total is every settled call's price, this phase's late ones included.
+      const [spent, settled] = await inRoom(ann.gameId, (room) => [
+        room.meta.claudeSpentMicros,
+        room.sql.exec<{ n: number }>("SELECT SUM(cost_micros) AS n FROM agent_calls").one().n,
+      ]);
+      expect(spent).toBe(settled);
     });
   }, 90_000);
 

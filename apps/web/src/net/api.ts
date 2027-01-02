@@ -11,10 +11,10 @@ import { timings } from "./timings.js";
 
 export const api = createApi({ baseUrl: "" });
 
-/** `ws://` or `wss://` to this origin's socket route for one game. */
-export function socketUrl(gameId: string, location: Pick<Location, "protocol" | "host"> = window.location): string {
+/** `ws://` or `wss://` to this origin's socket route for one game. `?seat=1` says a `hello` will follow. */
+export function socketUrl(gameId: string, seated = false, location: Pick<Location, "protocol" | "host"> = window.location): string {
   const scheme = location.protocol === "https:" ? "wss:" : "ws:";
-  return `${scheme}//${location.host}/api/games/${encodeURIComponent(gameId)}/ws`;
+  return `${scheme}//${location.host}/api/games/${encodeURIComponent(gameId)}/ws${seated ? "?seat=1" : ""}`;
 }
 
 /**
@@ -24,7 +24,7 @@ export function socketUrl(gameId: string, location: Pick<Location, "protocol" | 
  */
 export function openSocket(gameId: string, token?: string): CabalSocket {
   const socket = new CabalSocket({
-    connect: () => new WebSocket(socketUrl(gameId)) as unknown as SocketLike,
+    connect: () => new WebSocket(socketUrl(gameId, Boolean(token))) as unknown as SocketLike,
     ...(token ? { token, onReply: timings.noteReply } : {}),
   });
   if (token) socket.on("frame", (frame) => timings.noteFrame(frame));

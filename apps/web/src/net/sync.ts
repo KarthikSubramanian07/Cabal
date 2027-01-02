@@ -10,7 +10,7 @@
  * Signed out, nothing here talks to the server. Every call is best effort: a device offline keeps
  * playing on its own copy, and sends it the next time it can.
  */
-import type { SyncResponse, SyncedPrefs } from "@cabal/protocol";
+import type { SyncRequest, SyncResponse, SyncedPrefs } from "@cabal/protocol";
 import { loadApi } from "./lazy.js";
 import { type StoredPlayer, readPlayer, subscribePlayer } from "./player.js";
 
@@ -68,6 +68,16 @@ export function savedAtOf(body: string | null): number {
   }
 }
 
+/** A sandbox autosave with the time inside it set to `at`. */
+function savedUnder(body: string, at: number): string {
+  if (savedAtOf(body) === at) return body;
+  try {
+    return JSON.stringify({ ...(JSON.parse(body) as Record<string, unknown>), savedAt: at });
+  } catch {
+    return body;
+  }
+}
+
 /** Who applies settings that arrive from another device; set by the app shell so this module stays light. */
 let applyPrefs: ((prefs: SyncedPrefs) => void) | null = null;
 
@@ -75,13 +85,27 @@ export function onRemotePrefs(apply: (prefs: SyncedPrefs) => void): void {
   applyPrefs = apply;
 }
 
-async function push(player: StoredPlayer, update: Parameters<Awaited<ReturnType<typeof loadApi>>["api"]["pushSync"]>[1]): Promise<SyncResponse | null> {
+async function push(player: StoredPlayer, update: SyncRequest): Promise<SyncResponse | null> {
   try {
     const { api } = await loadApi();
-    return await api.pushSync(player.secret, update);
+    const answer = await api.pushSync(player.secret, update);
+    if (readPlayer()?.id === player.id) takeTimes(update, answer);
+    return answer;
   } catch {
     return null;
   }
+}
+
+/**
+ * The account does not believe a clock that runs far ahead: it keeps what such a device sent under
+ * its own, earlier time. This device's copy takes that time too, or it would look newer than every
+ * later change elsewhere and be sent again at each visit. Whatever changed here since is left alone.
+ */
+function takeTimes({ prefs, sandbox }: SyncRequest, held: SyncResponse): void {
+  const tookPrefs = prefs && held.prefs?.shortcuts === prefs.value.shortcuts && held.prefs?.sound === prefs.value.sound;
+  if (tookPrefs && held.prefsAt !== null && held.prefsAt < prefs.at && localPrefs().at === prefs.at) set(PREFS_AT_KEY, String(held.prefsAt));
+  if (!sandbox || !("body" in sandbox) || held.sandbox?.body !== sandbox.body) return;
+  if (held.sandbox.savedAt < sandbox.savedAt && get(SANDBOX_KEY) === sandbox.body) set(SANDBOX_KEY, savedUnder(sandbox.body, held.sandbox.savedAt));
 }
 
 let prefsTimer: ReturnType<typeof setTimeout> | null = null;
@@ -176,7 +200,7 @@ function takeSandbox(answer: SyncResponse | null): boolean {
   if (answer) accountGame = gameOf(answer.sandbox?.body ?? null);
   if (!answer?.sandbox) return false;
   if (answer.sandbox.savedAt <= savedAtOf(get(SANDBOX_KEY))) return false;
-  set(SANDBOX_KEY, answer.sandbox.body);
+  set(SANDBOX_KEY, savedUnder(answer.sandbox.body, answer.sandbox.savedAt));
   return true;
 }
 
@@ -195,7 +219,7 @@ export async function reconcile(player: StoredPlayer): Promise<void> {
   }
   if (readPlayer()?.id !== player.id) return;
   const mine = localPrefs();
-  const update: Parameters<typeof push>[1] = {};
+  const update: SyncRequest = {};
   if (answer.prefs && (answer.prefsAt ?? 0) > mine.at) {
     applyPrefs?.(answer.prefs);
     set(PREFS_AT_KEY, String(answer.prefsAt));

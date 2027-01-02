@@ -52,6 +52,8 @@ describe("what the worker touches", () => {
 });
 
 class MemoryCache implements CacheLike {
+  /** What `addAll` was asked to fetch, as `path cache-mode`. */
+  readonly fetched: string[] = [];
   readonly map = new Map<string, Response>();
   /** Requests whose stored copy varies by Origin: a match without `ignoreVary` misses them. */
   readonly varyOrigin = new Set<string>();
@@ -67,6 +69,7 @@ class MemoryCache implements CacheLike {
   async addAll(requests: (Request | string)[]) {
     for (const r of requests) {
       const url = typeof r === "string" ? new URL(r, ORIGIN).href : r.url;
+      this.fetched.push(`${new URL(url).pathname} ${typeof r === "string" ? "default" : r.cache}`);
       this.map.set(url, new Response(`stored ${new URL(url).pathname}`, { status: 200 }));
     }
   }
@@ -124,6 +127,26 @@ describe("the worker's answers", () => {
     await worker.activate();
     expect(await caches.keys()).toEqual(["cabal-v2"]);
     expect([...caches.stores.get("cabal-v2")!.map.keys()]).toEqual([at("/index.html"), at("/assets/index-abc.js")]);
+  });
+
+  it("takes a hashed file from an earlier build, and never the shell", async () => {
+    const { caches, worker } = setup(() => basic("x"));
+    const old = await caches.open("cabal-v1");
+    await old.put("/index.html", basic("old shell"));
+    await old.put("/assets/index-abc.js", basic("the same code"));
+    await worker.install();
+    await worker.activate();
+    const now = caches.stores.get("cabal-v2")!;
+    expect(now.fetched).toEqual(["/index.html reload"]);
+    expect(await (await now.match("/index.html"))!.text()).toBe("stored /index.html");
+    expect(await (await now.match("/assets/index-abc.js"))!.text()).toBe("the same code");
+  });
+
+  it("lets the HTTP cache answer for a hashed file, and only for that", async () => {
+    const { caches, worker } = setup(() => basic("x"));
+    await (await caches.open("someone-else")).put("/assets/index-abc.js", basic("not ours"));
+    await worker.install();
+    expect(caches.stores.get("cabal-v2")!.fetched).toEqual(["/index.html reload", "/assets/index-abc.js default"]);
   });
 
   it("goes to the network for every navigation while it is up, never to the stored shell", async () => {

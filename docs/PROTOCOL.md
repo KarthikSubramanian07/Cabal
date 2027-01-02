@@ -41,7 +41,9 @@ Province codes are three letters. Coasts are `/NC`, `/SC`, `/EC`, `/WC`. Parsing
 
 ## Connecting
 
-Open `GET /api/games/:id/ws`. The socket is a spectator at once and receives a `welcome` with `power: null`. A player then sends `hello { token }` as the first frame, which binds the socket to the seat and is answered with that seat's `welcome`. Seat tokens never appear in a URL: a `?token=` query is refused with 400. A bad token gets `error bad_token` and close code 4401. When a seat changes hands its open sockets are closed with code 4001. A ninth socket for one seat is closed with 4429. A client should not reconnect after 4001, 4401 or 4429.
+Open `GET /api/games/:id/ws`. The socket is a spectator at once and receives a `welcome` with `power: null`. A player then sends `hello { token }` as the first frame, which binds the socket to the seat and is answered with that seat's `welcome`. Seat tokens never appear in a URL: a `?token=` query is refused with 400. A bad token gets `error bad_token` and close code 4401. When a seat changes hands its open sockets are closed with code 4001. A seat holds eight sockets: a ninth is let in, and the seat's oldest socket that has sent no keepalive for 150 seconds (or, when all have, its oldest) is sent `error too_many_sockets` and closed with 4429 to make way. A client should not reconnect by itself after 4001, 4401 or 4429.
+
+A player's client may open `GET /api/games/:id/ws?seat=1` to say that a `hello` follows. Its socket is then not sent the spectator's `welcome`, which it would only throw away, and its first `welcome` is the seat's own. If the token is refused the socket is closed as above, and a client that wants to watch instead opens a new one without `seat`. The flag is optional and says nothing about who the player is.
 
 A room holds 200 sockets that have not bound to a seat. It never refuses a new connection for that reason, because a player's socket starts unbound too: the oldest unbound socket is sent `error spectator_evicted` and closed with 4408 to make way. A spectator closed with 4408 may reconnect.
 
@@ -257,7 +259,7 @@ A seal protects a player from the other players, not from the server, which must
 | `GET /api/games/:id/centres` | `{ gameId, phase, centers }`: who holds which supply centres now, the same for every caller (what a table's share card draws) |
 | `GET /api/games/:id/ledger` | `{ gameId, ledger, entries }`: kept, broken and void counts per power, and the resolved pledges the caller may read as `{ id, pledger, audience, phase, sealed, commitment, nonce, orders, receipt }` |
 | `GET /api/games/:id/press` | `{ gameId, press, more }`: one page of press, oldest first. `before=<sentAt>` pages backwards, `with=<power or ALL>` narrows to one thread, `limit` is at most 200 |
-| `GET /api/games/:id/ws` | the WebSocket |
+| `GET /api/games/:id/ws` | the WebSocket; `seat=1` when a `hello` will follow, see Connecting |
 | `GET /health` | `{ ok, protocol, engine, build, version, registry, index, time }`: the engine's version, the deployed build (the commit `pnpm deploy:server` stamped as `BUILD_ID`, with `version` the Worker version id), whether the games index answers (`index: { backend, reachable, schema }`, backend `d1` in production) and whether the Registry that keeps the Claude budget answers (`registry: { reachable, schema }`). `ok` is false, and the status 503, while the index does not answer or its D1 schema is older than the build needs, so a build deployed before its migrations is caught at once |
 | `POST /api/players` | `{ handle? }` makes a guest account on this device: `201 { player, secret }`. Without a handle the server picks one (`Envoy-4821`) |
 | `POST /api/players/recover` | `{ code }` restores an account on this device from its recovery code: `{ player, secret }`, a new device session. 401 when the code is not valid |
@@ -274,7 +276,7 @@ A seal protects a player from the other players, not from the server, which must
 | `POST /api/me/logout` | `{ everywhere? }` ends this device's session, or every session: 204 |
 | `DELETE /api/me/google` | unlinks the Google account: the `GET /api/me` answer, with `account.google` false. The recovery code still works |
 | `GET /api/me/sync` | what follows the player between devices: `{ prefs, prefsAt, sandbox }`. `prefs` is `{ shortcuts?, sound? }`; `sandbox` is `{ savedAt, body }`, the sandbox autosave as text. Each is null until first saved |
-| `PATCH /api/me/sync` | a device's newer copy: `{ prefs?: { at, value }, sandbox?: { savedAt, body } \| { cleared } }`. Each part is kept only if it is newer than the copy held (the latest write wins); `cleared` forgets the sandbox game. A body is at most 240,000 characters. Answers what is held after, as `GET` does |
+| `PATCH /api/me/sync` | a device's newer copy: `{ prefs?: { at, value }, sandbox?: { savedAt, body } \| { cleared } }`. Each part is kept only if it is newer than the copy held (the latest write wins; a time more than a minute ahead of the server counts as now); `cleared` forgets the sandbox game. A body is at most 240,000 characters. Answers what is held after, as `GET` does |
 | `GET /api/me/games` | `{ games }`: the player's games, live and ended, listed or not, as `{ gameId, power, status, joinedAt, finishedAt, result, score, centers, ratingDelta }` |
 | `GET /api/leaderboard` | `{ ladder, entries, offset, limit, next }`: established ratings, best first, each `{ rank, player, rating, rd, conservative, games, lastGameAt }`. `offset` and `limit` (up to 100) page it |
 | `GET /api/ledger` | `{ entries, offset, limit, next }`: the global trust ledger, most trusted first, each `{ rank, player, trust, games }`, for players with at least three kept or broken pledges |

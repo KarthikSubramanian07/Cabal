@@ -104,6 +104,8 @@ export function useSandbox(): SandboxLoad {
   const [resumedActive, setResumedActive] = useState<string | null>(null);
   /** The power whose orders are open. Kept here so that choosing one is saved like any other change. */
   const [active, setActive] = useState<string>("FRANCE");
+  /** The saved game this visit opened on, until something in it changes. */
+  const opened = useRef<{ game: Game; history: PhaseRecord[]; orders: OrderBook; active: string; savedAt: number } | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -124,6 +126,7 @@ export function useSandbox(): SandboxLoad {
           }
         }
         const game = loaded?.game ?? new Game();
+        opened.current = loaded && save ? { game, history: loaded.history, orders: save.orders, active: save.active, savedAt: save.savedAt } : null;
         // Drawing the board for the first time is the heaviest render there is. As a
         // transition React does it in slices, so the page stays responsive meanwhile.
         startTransition(() => {
@@ -214,19 +217,24 @@ export function useSandbox(): SandboxLoad {
   // Save after every change. A board nobody has touched is not worth a save.
   useEffect(() => {
     if (!game || !snapshot) return;
+    const held = opened.current;
+    const unchanged = held?.game === game && held.history === history && held.orders === orders && held.active === active;
+    if (!unchanged) opened.current = null;
     const touched = history.length > 0 || Object.values(orders).some((o) => Object.keys(o).length > 0);
     if (!touched) {
       clearSave();
       return;
     }
     const save = {
-      savedAt: Date.now(),
+      // Opening a game is not a change to it: it keeps its time, so a newer copy in the account,
+      // or the player having cleared it on another device since, still wins.
+      savedAt: unchanged ? held.savedAt : Date.now(),
       game: game.toSaved("cabal-sandbox"),
       written: history.map((h) => h.orders),
       orders,
       active,
     };
-    writeSave(save);
+    if (!unchanged) writeSave(save);
     // Signed in, the game also goes to the account, so the player's other devices open on it.
     noteSandboxSaved(encodeSave(save));
   }, [game, snapshot, orders, history, active]);

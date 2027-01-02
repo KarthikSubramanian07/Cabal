@@ -10,6 +10,7 @@ import { parseArgs } from "node:util";
 import { type BotLevel, POWERS } from "@cabal/engine";
 import { BotBrain } from "../bot-brain.js";
 import { CappedBrain, FailoverBrain, SpendCap } from "../budget.js";
+import { PRICES } from "../cost.js";
 import { type Brain, CLAUDE_TIMEOUT_MS, ClaudeBrain, DEFAULT_MODEL, PERSONAS, Player } from "../player.js";
 import type { PressMode } from "./local.js";
 
@@ -56,7 +57,7 @@ Claude seats are asked for.
   --wrangler         start wrangler dev for the run and play through it
   --claude LIST      powers played by Claude (AUSTRIA,FRANCE or all); needs ANTHROPIC_API_KEY
                      and --budget, and spends real money
-  --model ID         Claude model for those seats (default ${DEFAULT_MODEL})
+  --model ID         Claude model for those seats, one with a known price (default ${DEFAULT_MODEL})
   --budget USD       hard cap on what the whole run may spend; required with --claude
   --check            exit 1 when a game fails the gates
   --no-prompts       leave prompts out of the decisions log
@@ -118,6 +119,9 @@ export function parseArenaArgs(argv: string[], env: Record<string, string | unde
     for (const p of claude) if (!(POWERS as readonly string[]).includes(p)) throw new ArenaUsageError(`unknown power ${p}`);
     if (!env.ANTHROPIC_API_KEY) throw new ArenaUsageError("--claude needs ANTHROPIC_API_KEY in the environment");
     if (parsed.budget === undefined) throw new ArenaUsageError("--claude needs --budget: the most the whole run may spend, in dollars");
+    if (!Object.hasOwn(PRICES, parsed.model)) {
+      throw new ArenaUsageError(`no price for ${parsed.model}, so --budget could not hold; use ${Object.keys(PRICES).join(", ")}`);
+    }
     const usd = Number(parsed.budget);
     if (!(usd > 0 && usd <= 100)) throw new ArenaUsageError("--budget must be more than 0 and at most 100 dollars");
     budgetMicros = Math.floor(usd * 1_000_000);

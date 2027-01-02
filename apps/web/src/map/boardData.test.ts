@@ -28,6 +28,10 @@ describe("pathRings", () => {
     expect(insideRings(rings, [104, 102])).toBe(true);
   });
 
+  it("reads numbers run together, as the map generator writes them", () => {
+    expect(pathRings("M.5-10l.5.25-1.5.5 3-0z")).toEqual(pathRings("M0.5 -10l0.5 0.25l-1.5 0.5l3 0z"));
+  });
+
   it("gives the same answers from the packed outline as from the rings", () => {
     for (const code of ["SPA", "STP", "NTH", "DEN", "CON"]) {
       const rings = pathRings(data.provinces[code]!.d);

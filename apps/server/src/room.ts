@@ -133,8 +133,10 @@ export const LIMITS = {
   historyPhases: 400,
   /** Sockets that have not bound to a seat. When the room is full the oldest of them makes way. */
   spectators: 200,
-  /** Sockets one seat may hold open (several tabs and devices). */
+  /** Sockets one seat may hold open (several tabs and devices). When it is full one of them makes way. */
   socketsPerSeat: 8,
+  /** A socket not heard from for this long is taken for dead first. Clients ping every 25 s, a background tab every minute. */
+  silentMs: 150_000,
   /** Extra seat tokens a signed-in player may hold for one seat (one per device). */
   tokensPerSeat: 8,
   /** Stored broadcast frames kept for `sync`: frames numbered this far behind the newest are gone. */
@@ -508,7 +510,7 @@ export class GameRoom extends DurableObject<Env> {
   /** What the alarm is currently set to, so an unchanged schedule costs no storage write. */
   private armedAt: number | null = null;
   /** Frames recorded during the current change, sent to sockets once it has committed. */
-  private pending: { payload: string; audience: PowerName | "ALL"; only?: WebSocket }[] = [];
+  private pending: { payload: string; audience: PowerName | "ALL"; only?: WebSocket; except?: WebSocket }[] = [];
   /** Claude turns to put on the queue once the current change has committed. */
   private turns: AgentTurn[] = [];
   /** Push notices to deliver once the current change has committed. */
@@ -703,6 +705,7 @@ export class GameRoom extends DurableObject<Env> {
       const sockets = this.ctx.getWebSockets().map((ws) => ({ ws, power: (ws.deserializeAttachment() as Attachment | null)?.power ?? null }));
       for (const frame of frames) {
         for (const { ws, power } of sockets) {
+          if (ws === frame.except) continue;
           if (frame.only ? frame.only !== ws : frame.audience !== "ALL" && frame.audience !== power) continue;
           try {
             ws.send(frame.payload);
@@ -783,7 +786,7 @@ export class GameRoom extends DurableObject<Env> {
       if (this.outboxAt !== null && now >= this.outboxAt) await this.flushOutbox();
       const meta = this.meta;
       if (meta.status === "lobby" && now >= meta.createdAt + LOBBY_TTL_MS) {
-        this.atomic(() => this.conclude("abandoned", [], "lobby_expired", false));
+        this.atomic(() => this.conclude("abandoned", [], "lobby_expired"));
       } else if (meta.status === "paused" && meta.pause && now >= meta.pause.until) {
         this.atomic(() => this.resume("timeout"));
         this.advance();
@@ -1073,10 +1076,12 @@ export class GameRoom extends DurableObject<Env> {
             LIMITS.vacantAfter,
             seat.power,
           );
+          // Whoever takes the seat next has agreed to nothing.
+          this.sql.exec("DELETE FROM votes WHERE power = ?", seat.power);
           // Where the table fills seats with AI the bot takes the ghost's turn at once, so the phase
-          // never waits on a player who is not coming back.
+          // never waits on a player who is not coming back, a paused one included once it resumes.
           const ghost = this.seat(seat.power)!;
-          if (status === "active" && this.autopilot(ghost) && canAct(this.game!, seat.power)) {
+          if (this.autopilot(ghost) && canAct(this.game!, seat.power)) {
             const phase = this.game!.phase();
             this.writeOrders(phase, seat.power, this.brain().orders(this.game!, seat.power, this.meta!.id), "bot");
             this.sql.exec("UPDATE seats SET ready = 1 WHERE power = ?", seat.power);
@@ -1116,7 +1121,7 @@ export class GameRoom extends DurableObject<Env> {
       if (status === "lobby") {
         const seated = this.seats().filter((s) => s.kind === "human");
         if (seated.length === 0) {
-          this.conclude("abandoned", [], "lobby_emptied", false);
+          this.conclude("abandoned", [], "lobby_emptied");
           return;
         }
         // The host left: whoever sat down first after them can start the game now.
@@ -1131,6 +1136,8 @@ export class GameRoom extends DurableObject<Env> {
     });
     for (const seat of held) this.closeSeatSockets(seat.power, 4001, "seat reassigned");
     if (held.length > 0) this.touchListing();
+    // Their agreement is no longer needed: everybody left may already have voted for a draw.
+    if ((status === "active" || status === "paused") && held.length > 0) this.tallyDraw();
     if (status === "active" && held.length > 0) this.advance();
     this.log("player_departed", { seats: held.map((s) => s.power), status });
     return { gameId: meta.id, seats: held.map((s) => s.power), unplayed: status === "lobby" };
@@ -1572,7 +1579,8 @@ export class GameRoom extends DurableObject<Env> {
   private openSocket(request: Request): Response {
     if (request.headers.get("upgrade") !== "websocket") return bad("expected websocket", 426);
     if (!this.meta || !this.game) return bad("no such game", 404);
-    if (new URL(request.url).searchParams.has("token")) {
+    const params = new URL(request.url).searchParams;
+    if (params.has("token")) {
       return bad("send the seat token in a hello frame, not in the URL", 400);
     }
     // Every socket starts unbound, a seat holder's included, so a full house must never refuse the
@@ -1595,7 +1603,8 @@ export class GameRoom extends DurableObject<Env> {
     const [client, server] = [pair[0], pair[1]];
     this.ctx.acceptWebSocket(server);
     server.serializeAttachment({ power: null, at: Date.now() } satisfies Attachment);
-    this.send(server, { t: "welcome", p: this.welcome(null) });
+    // A player's client says so, and is spared the spectator's snapshot it would throw away.
+    if (!params.has("seat")) this.send(server, { t: "welcome", p: this.welcome(null) });
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -1606,16 +1615,37 @@ export class GameRoom extends DurableObject<Env> {
       ws.close(4401, "bad token");
       return;
     }
-    if (this.socketsOf(power, ws).length >= LIMITS.socketsPerSeat) {
-      this.send(ws, { t: "error", id, p: { code: "too_many_sockets", message: "this seat has too many open connections" } });
-      ws.close(4429, "too many sockets");
-      return;
-    }
+    this.makeWay(power, ws);
     const arrived = this.socketsOf(power).length === 0;
     ws.serializeAttachment({ ...(ws.deserializeAttachment() as Attachment | null), power } satisfies Attachment);
     this.presenceChanged();
     this.send(ws, { t: "welcome", id, p: this.welcome(power) });
     if (arrived) this.announcePresence();
+  }
+
+  /**
+   * Room for one more socket on a full seat. A dropped connection can stay open here long after
+   * its device has gone, so refusing the newest would lock a player out of their own seat. The
+   * oldest socket that has stopped sending keepalives goes, or the oldest of all when every one
+   * still does. Its client does not dial again after 4429, so tabs never push each other out in turn.
+   */
+  private makeWay(power: PowerName, arriving: WebSocket): void {
+    const held = this.socketsOf(power, arriving);
+    if (held.length < LIMITS.socketsPerSeat) return;
+    const quietSince = Date.now() - LIMITS.silentMs;
+    const [evict] = held
+      .map((ws) => {
+        const at = (ws.deserializeAttachment() as Attachment | null)?.at ?? 0;
+        const heard = Math.max(at, this.ctx.getWebSocketAutoResponseTimestamp(ws)?.getTime() ?? 0);
+        return { ws, at, silent: heard < quietSince };
+      })
+      .sort((a, b) => Number(b.silent) - Number(a.silent) || a.at - b.at);
+    this.send(evict!.ws, { t: "error", p: { code: "too_many_sockets", message: "this seat has too many open connections; this one made way for a newer one" } });
+    try {
+      evict!.ws.close(4429, "too many sockets");
+    } catch {
+      // already closed
+    }
   }
 
   private welcome(power: PowerName | null): Extract<ServerMessage, { t: "welcome" }>["p"] {
@@ -1865,15 +1895,26 @@ export class GameRoom extends DurableObject<Env> {
    * `votes` frame, which is a whole snapshot, replaces the stored one before it for the same
    * audience. Replaying only the newest snapshot leaves a client exactly where replaying all of
    * them would.
+   *
+   * A frame that answers a request goes to its `origin` with the request's id. Ids are each
+   * socket's own, so every other socket, and the store, gets the frame without one.
    */
-  private broadcast(message: ServerMessage | ((seq: number) => ServerMessage), audience: PowerName | "ALL"): number {
+  private broadcast(
+    message: ServerMessage | ((seq: number) => ServerMessage),
+    audience: PowerName | "ALL",
+    origin?: { ws: WebSocket; id: string | undefined },
+  ): number {
     const seq = this.lastSeq() + 1;
     const frame = typeof message === "function" ? message(seq) : message;
     const snapshot = frame.t === "seats" || frame.t === "votes" ? frame.t : null;
     if (snapshot) this.sql.exec("DELETE FROM events WHERE snapshot = ? AND audience = ?", snapshot, audience);
     const payload = JSON.stringify(frame);
     this.storeEvent(seq, audience, payload, snapshot);
-    this.pending.push({ payload: withSeq(payload, seq), audience });
+    if (origin?.id === undefined) this.pending.push({ payload: withSeq(payload, seq), audience });
+    else {
+      this.pending.push({ payload: withSeq(payload, seq), audience, except: origin.ws });
+      this.pending.push({ payload: JSON.stringify({ ...frame, id: origin.id, seq }), audience, only: origin.ws });
+    }
     return seq;
   }
 
@@ -2169,6 +2210,7 @@ export class GameRoom extends DurableObject<Env> {
       if (extended) {
         this.sql.exec("INSERT INTO phase_extensions (phase, used) VALUES (?, 1) ON CONFLICT(phase) DO UPDATE SET used = 1", phase);
         meta.deadlineAt = Math.max(Date.now(), meta.deadlineAt ?? Date.now()) + meta.settings.extendSeconds * 1000;
+        this.touchListing();
         this.broadcast({ t: "deadline", p: { serverTime: Date.now(), phase, deadlineAt: meta.deadlineAt } }, "ALL");
       }
       // A request already on record changes nothing, so it is acknowledged and not announced again.
@@ -2455,7 +2497,7 @@ export class GameRoom extends DurableObject<Env> {
         }
       } else {
         this.broadcast({ t: "press", p: view(to) }, to);
-        if (to !== from) this.broadcast({ t: "press", id: origin?.id, p: view(from) }, from);
+        if (to !== from) this.broadcast({ t: "press", p: view(from) }, from, origin);
         // A private dispatch to someone away: tell them it came, never what it says. Once per
         // sender and phase: a rival cannot make a phone buzz sixty times a phase.
         const recipient = to !== from ? this.awayPlayers().find((seat) => seat.power === to) : undefined;
@@ -2545,16 +2587,28 @@ export class GameRoom extends DurableObject<Env> {
     const before = this.sql.exec<{ value: number; include_json: string | null }>("SELECT value, include_json FROM votes WHERE power = ? AND kind = 'draw'", power).toArray()[0];
     if (before && before.value === (value ? 1 : 0) && before.include_json === chosen) return; // unchanged: no write, no broadcast
     if (!this.spendChange(power)) return this.send(ws, { t: "error", id, p: TOO_MANY_CHANGES });
+    const recorded = this.tallyDraw(() =>
+      this.sql.exec(
+        "INSERT INTO votes (power, kind, value, include_json) VALUES (?, 'draw', ?, ?) ON CONFLICT(power, kind) DO UPDATE SET value = excluded.value, include_json = excluded.include_json",
+        power,
+        value ? 1 : 0,
+        chosen,
+      ),
+    );
+    if (!recorded) this.send(ws, { t: "error", id, p: { code: "internal", message: "the vote could not be recorded; try again" } });
+  }
+
+  /**
+   * Announce the vote as it stands, after `change` if one is given, and end the game if everybody
+   * whose agreement is needed has given it. False when it failed, and then nothing has changed.
+   */
+  private tallyDraw(change?: () => void): boolean {
+    const meta = this.meta!;
     const game = this.game!;
     const snapshot = game.toSaved(meta.id);
     try {
       this.atomic(() => {
-        this.sql.exec(
-          "INSERT INTO votes (power, kind, value, include_json) VALUES (?, 'draw', ?, ?) ON CONFLICT(power, kind) DO UPDATE SET value = excluded.value, include_json = excluded.include_json",
-          power,
-          value ? 1 : 0,
-          chosen,
-        );
+        change?.();
         this.broadcastVotes();
         const cast = this.ballots();
         const required = this.requiredVoters();
@@ -2565,10 +2619,12 @@ export class GameRoom extends DurableObject<Env> {
         if (proposals.size !== 1) return; // everybody wants a draw, but not the same one
         const agreed = ballots[0]!.include;
         // Whoever has no vote now (a voter may have lapsed since the proposal was made) shares.
-        const sharers = agreed ? [...survivors].filter((p) => agreed.includes(p) || !required.includes(p)) : [...survivors];
+        const survivors = this.seats().filter((s) => s.eliminated === 0).map((s) => s.power);
+        const sharers = agreed ? survivors.filter((p) => agreed.includes(p) || !required.includes(p)) : survivors;
         game.declareDraw();
         this.conclude("draw", sharers, "vote");
       });
+      return true;
     } catch (error) {
       // Storage rolled back; the engine may already have been told the game is drawn. Put it back.
       this.game = restoreGame(Game, snapshot, meta.settings.rulebook);
@@ -2578,7 +2634,7 @@ export class GameRoom extends DurableObject<Env> {
         // already freed
       }
       this.log("vote_failed", { error: String(error) }, "error");
-      this.send(ws, { t: "error", id, p: { code: "internal", message: "the vote could not be recorded; try again" } });
+      return false;
     }
   }
 
@@ -2905,6 +2961,7 @@ export class GameRoom extends DurableObject<Env> {
           meta.gracePhase = phase;
           meta.graceFrom = Date.now();
           meta.deadlineAt = Date.now() + meta.settings.graceSeconds * 1000;
+          this.touchListing();
           this.broadcast({ t: "deadline", p: { serverTime: Date.now(), phase, deadlineAt: meta.deadlineAt, grace: true } }, "ALL");
         });
         this.log("grace_started", { late: late.map((s) => s.power), deadlineAt: meta.deadlineAt });
@@ -3165,7 +3222,7 @@ export class GameRoom extends DurableObject<Env> {
    * outbox entry and queues the closing frames. Runs inside the caller's transaction. The hand-off
    * itself happens afterwards, so a slow or failing Registry can never delay the last broadcast.
    */
-  private conclude(result: GameResult, sharers: PowerName[], reason: string, index = true): void {
+  private conclude(result: GameResult, sharers: PowerName[], reason: string): void {
     const meta = this.meta!;
     const game = this.game!;
     const state = game.state();
@@ -3190,7 +3247,10 @@ export class GameRoom extends DurableObject<Env> {
     meta.finished = { result, winners, scores, reason };
     this.sql.exec("UPDATE seats SET ready = 0");
     this.kv.put("saved", game.toSaved(meta.id));
-    if (index) {
+    // A lobby that never started has nothing to report, unless the index holds something open for it:
+    // a seat on a signed-in player's list, or a place under the Claude budget.
+    const unstarted = reason === "lobby_expired" || reason === "lobby_emptied";
+    if (!unstarted || meta.claudeAdmission === "admitted" || this.seats().some((s) => s.player_id !== null)) {
       const record: GameRecord = {
         gameId: meta.id,
         result,
@@ -3224,8 +3284,7 @@ export class GameRoom extends DurableObject<Env> {
     this.broadcast({ t: "finished", p: { result, winners, scores, reason } }, "ALL");
     this.broadcastState();
     this.log(result === "abandoned" ? "game_abandoned" : "game_finished", { result, reason, winners });
-    // A lobby that never started has nothing to report.
-    if (reason !== "lobby_expired" && reason !== "lobby_emptied") {
+    if (!unstarted) {
       const away = this.awayPlayers().map((seat) => seat.player_id!);
       if (away.length > 0) this.notices.push(notices.finished(meta.id, away, result, winners, reason));
     }
