@@ -237,7 +237,7 @@ svg.board {
 }
 
 /* Pieces and order marks sit on a layer of their own over the map (Board.tsx), so a piece on
-   the march repaints a handful of shapes, never the 380 KB of outlines underneath. */
+   the march repaints a handful of shapes, never the 290 KB of outlines underneath. */
 svg.board-live {
   position: absolute;
   inset: 0;

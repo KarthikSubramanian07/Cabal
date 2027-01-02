@@ -578,7 +578,7 @@ export function Board({
     return () => observer.disconnect();
   }, [full]);
 
-  // The map is 380 KB of outlines. Handing it to the browser in one piece freezes a phone for
+  // The map is 290 KB of outlines. Handing it to the browser in one piece freezes a phone for
   // a moment, so it is drawn in passes, a frame apart: sea and half the land, the rest of
   // the land, the coastline, then sea lanes, centres and pieces, then the province codes.
   const [pass, setPass] = useState(0);
