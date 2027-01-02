@@ -508,7 +508,7 @@ export class GameRoom extends DurableObject<Env> {
   /** What the alarm is currently set to, so an unchanged schedule costs no storage write. */
   private armedAt: number | null = null;
   /** Frames recorded during the current change, sent to sockets once it has committed. */
-  private pending: { payload: string; audience: PowerName | "ALL"; only?: WebSocket }[] = [];
+  private pending: { payload: string; audience: PowerName | "ALL"; only?: WebSocket; except?: WebSocket }[] = [];
   /** Claude turns to put on the queue once the current change has committed. */
   private turns: AgentTurn[] = [];
   /** Push notices to deliver once the current change has committed. */
@@ -703,6 +703,7 @@ export class GameRoom extends DurableObject<Env> {
       const sockets = this.ctx.getWebSockets().map((ws) => ({ ws, power: (ws.deserializeAttachment() as Attachment | null)?.power ?? null }));
       for (const frame of frames) {
         for (const { ws, power } of sockets) {
+          if (ws === frame.except) continue;
           if (frame.only ? frame.only !== ws : frame.audience !== "ALL" && frame.audience !== power) continue;
           try {
             ws.send(frame.payload);
@@ -1869,15 +1870,26 @@ export class GameRoom extends DurableObject<Env> {
    * `votes` frame, which is a whole snapshot, replaces the stored one before it for the same
    * audience. Replaying only the newest snapshot leaves a client exactly where replaying all of
    * them would.
+   *
+   * A frame that answers a request goes to its `origin` with the request's id. Ids are each
+   * socket's own, so every other socket, and the store, gets the frame without one.
    */
-  private broadcast(message: ServerMessage | ((seq: number) => ServerMessage), audience: PowerName | "ALL"): number {
+  private broadcast(
+    message: ServerMessage | ((seq: number) => ServerMessage),
+    audience: PowerName | "ALL",
+    origin?: { ws: WebSocket; id: string | undefined },
+  ): number {
     const seq = this.lastSeq() + 1;
     const frame = typeof message === "function" ? message(seq) : message;
     const snapshot = frame.t === "seats" || frame.t === "votes" ? frame.t : null;
     if (snapshot) this.sql.exec("DELETE FROM events WHERE snapshot = ? AND audience = ?", snapshot, audience);
     const payload = JSON.stringify(frame);
     this.storeEvent(seq, audience, payload, snapshot);
-    this.pending.push({ payload: withSeq(payload, seq), audience });
+    if (origin?.id === undefined) this.pending.push({ payload: withSeq(payload, seq), audience });
+    else {
+      this.pending.push({ payload: withSeq(payload, seq), audience, except: origin.ws });
+      this.pending.push({ payload: JSON.stringify({ ...frame, id: origin.id, seq }), audience, only: origin.ws });
+    }
     return seq;
   }
 
@@ -2460,7 +2472,7 @@ export class GameRoom extends DurableObject<Env> {
         }
       } else {
         this.broadcast({ t: "press", p: view(to) }, to);
-        if (to !== from) this.broadcast({ t: "press", id: origin?.id, p: view(from) }, from);
+        if (to !== from) this.broadcast({ t: "press", p: view(from) }, from, origin);
         // A private dispatch to someone away: tell them it came, never what it says. Once per
         // sender and phase: a rival cannot make a phone buzz sixty times a phase.
         const recipient = to !== from ? this.awayPlayers().find((seat) => seat.power === to) : undefined;

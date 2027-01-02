@@ -262,6 +262,20 @@ describe("table talk and press history", () => {
     expect((await get(`/api/games/${ann.gameId}/press?token=${ann.token}`)).status).toBe(400);
   });
 
+  it("answers a private dispatch with its id only on the socket that sent it, live and on replay", async () => {
+    const { ann, bob, a } = await twoPlayers();
+    const tab = await Client.connect(ann.gameId, ann.token);
+    await tab.next("welcome");
+    a.send({ t: "press.send", id: "c3", p: { to: bob.power, body: "between us" } });
+    const sent = await a.next("press");
+    const copy = await tab.next("press");
+    expect(sent.id).toBe("c3");
+    expect(copy.id).toBeUndefined();
+    expect(copy).toEqual({ t: "press", seq: sent.seq, p: sent.p });
+    tab.send({ t: "sync", p: { since: sent.seq! - 1 } });
+    expect(await tab.next("press")).toEqual(copy);
+  });
+
   it("counts unread press per thread from the seat's read markers", async () => {
     const { ann, bob, a, b } = await twoPlayers();
     a.send({ t: "press.send", p: { to: "ALL", body: "one" } });
