@@ -24,10 +24,13 @@ export default defineConfig({
   testDir: "./e2e-live",
   // Tables are shared state on one server; each test makes its own, so they can still overlap.
   fullyParallel: true,
+  forbidOnly: !!process.env.CI,
+  // Two cores are left for the game server and its rooms.
+  workers: process.env.CI ? 2 : "50%",
   timeout: 90_000,
   retries: process.env.CI ? 1 : 0,
   reporter: process.env.CI ? [["github"], ["html", { open: "never", outputFolder: "playwright-report-live" }]] : "list",
-  use: { baseURL: origin, trace: "retain-on-failure", serviceWorkers: "block" },
+  use: { baseURL: origin, trace: process.env.CI ? "on-first-retry" : "retain-on-failure", serviceWorkers: "block" },
   webServer: deployed
     ? []
     : [
