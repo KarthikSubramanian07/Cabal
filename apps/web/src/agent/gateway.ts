@@ -297,10 +297,7 @@ async function route(request: Request, env: AssetEnv): Promise<Response> {
   if (card) return tableCard(env, url, card[1]!.toUpperCase(), request);
 
   if (isStaticAsset(path)) {
-    const asset = await fetchAsset(env, url, path === "/llms.txt" ? "/llms.txt" : path, request);
-    if (asset.status === 404 && !STATIC_EXT.test(path)) {
-      return notFound(env, url, request, false);
-    }
+    const asset = await fetchAsset(env, url, path, request);
     // llms.txt and *.md should advertise correct types when served as files
     if (path.endsWith(".md") || path === "/llms.txt") {
       const res = new Response(asset.body, asset);

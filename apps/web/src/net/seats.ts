@@ -14,7 +14,6 @@ import { isGameCode } from "./code.js";
 const POWERS: ReadonlySet<string> = new Set(["AUSTRIA", "ENGLAND", "FRANCE", "GERMANY", "ITALY", "RUSSIA", "TURKEY"]);
 
 const PREFIX = "cabal.seat.";
-const NAME_KEY = "cabal.name";
 
 export interface HeldSeat {
   gameId: string;
@@ -124,21 +123,4 @@ export function forgetSeatsOf(account: { id: string; handle: string }): string[]
     .map((s) => s.gameId);
   for (const gameId of gone) forgetSeat(gameId);
   return gone;
-}
-
-/** The name this device last sat down under, so nobody types it twice. */
-export function readName(): string {
-  try {
-    return storage()?.getItem(NAME_KEY) ?? "";
-  } catch {
-    return "";
-  }
-}
-
-export function saveName(name: string): void {
-  try {
-    storage()?.setItem(NAME_KEY, name.trim());
-  } catch {
-    // remembered for this visit only
-  }
 }

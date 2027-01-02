@@ -10,7 +10,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { CabalError } from "@cabal/protocol/client";
 import { ApiError, api, failureText, openSocket } from "../net/api.js";
 import { readPlayer } from "../net/player.js";
-import { type HeldSeat, forgetSeat, readSeat, saveName, saveSeat } from "../net/seats.js";
+import { type HeldSeat, forgetSeat, readSeat, saveSeat } from "../net/seats.js";
 import { type RoomView, afterSummaryFailure, applyFrame, fromSummary, markThreadRead } from "./room.js";
 
 export type RoomLoad = { kind: "loading" } | { kind: "missing" } | { kind: "unreachable"; message: string } | { kind: "ready"; view: RoomView };
@@ -181,9 +181,7 @@ export function useRoom(code: string): Room {
   const join = useCallback(
     async (player: { id: string; handle: string; secret: string }, power?: PowerName) => {
       const res = await api.joinGame(code, power ? { power } : {}, player.secret);
-      const name = player.handle;
-      const held = { gameId: res.gameId, power: res.power, token: res.token, name, userId: player.id };
-      saveName(name);
+      const held = { gameId: res.gameId, power: res.power, token: res.token, name: player.handle, userId: player.id };
       if (!saveSeat(held)) setNotice("This browser will not store your seat, so it lasts until you close this tab.");
       setSeat({ ...held, savedAt: Date.now() });
     },
@@ -240,6 +238,5 @@ export function useRoom(code: string): Room {
 
 /** Remember a seat this device was just dealt by creating a game. */
 export function keepCreatedSeat(seat: Omit<HeldSeat, "savedAt">): boolean {
-  saveName(seat.name);
   return saveSeat(seat);
 }

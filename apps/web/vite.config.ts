@@ -105,7 +105,7 @@ function firstLoad(): Plugin {
           })),
         ];
 
-        // Inline the stylesheet (about 6 KB compressed) in place of its <link>.
+        // Inline the stylesheet (about 21 KB compressed) in place of its <link>.
         const link = /<link rel="stylesheet"[^>]*href="\/(assets\/[^"]+\.css)"[^>]*>/.exec(html);
         const css = link ? bundle[link[1]!] : undefined;
         if (!link || css?.type !== "asset") throw new Error("cabal:first-load: the stylesheet link is missing");

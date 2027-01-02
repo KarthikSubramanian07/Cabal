@@ -58,22 +58,3 @@ export function carryingOrders(orders: readonly string[]): Set<string> {
   }
   return carrying;
 }
-
-/**
- * A smooth path from `from` through `via` to `to`: quadratic curves bent at each fleet, so
- * the army's track reads as one stroke of ink rather than a zig-zag.
- */
-export function smoothPath(points: readonly Point[]): string {
-  const f = (n: number) => Math.round(n * 10) / 10;
-  if (points.length < 2) return "";
-  const [first, ...rest] = points;
-  let d = `M${f(first![0])} ${f(first![1])}`;
-  if (rest.length === 1) return `${d} L${f(rest[0]![0])} ${f(rest[0]![1])}`;
-  for (let i = 0; i < rest.length - 1; i++) {
-    const c = rest[i]!;
-    const n = rest[i + 1]!;
-    const end = i === rest.length - 2 ? n : ([(c[0] + n[0]) / 2, (c[1] + n[1]) / 2] as Point);
-    d += ` Q${f(c[0])} ${f(c[1])} ${f(end[0])} ${f(end[1])}`;
-  }
-  return d;
-}

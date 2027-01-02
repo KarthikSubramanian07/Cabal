@@ -4,7 +4,7 @@
  * table (the static trust pages, files, other sites) are ordinary navigations.
  */
 import { type AnchorHTMLAttributes, type MouseEvent, useSyncExternalStore } from "react";
-import { type RouteMatch, matchRoute } from "./routes.js";
+import { matchRoute } from "./routes.js";
 
 const CHANGE = "cabal:navigate";
 
@@ -22,11 +22,6 @@ const pathname = () => window.location.pathname;
 /** The current pathname, re-rendering on navigation. */
 export function usePathname(): string {
   return useSyncExternalStore(subscribe, pathname, () => "/");
-}
-
-/** The route the current path matches, or null when the client has no page for it. */
-export function useRoute(): RouteMatch | null {
-  return matchRoute(usePathname());
 }
 
 /** Go to an in-app path without reloading. */
