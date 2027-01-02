@@ -133,7 +133,7 @@ export const LIMITS = {
   historyPhases: 400,
   /** Sockets that have not bound to a seat. When the room is full the oldest of them makes way. */
   spectators: 200,
-  /** Sockets one seat may hold open (several tabs and devices). */
+  /** Sockets one seat may hold open (several tabs and devices). When it is full one of them makes way. */
   socketsPerSeat: 8,
   /** A socket not heard from for this long is taken for dead first. Clients ping every 25 s, a background tab every minute. */
   silentMs: 150_000,
@@ -1579,7 +1579,8 @@ export class GameRoom extends DurableObject<Env> {
   private openSocket(request: Request): Response {
     if (request.headers.get("upgrade") !== "websocket") return bad("expected websocket", 426);
     if (!this.meta || !this.game) return bad("no such game", 404);
-    if (new URL(request.url).searchParams.has("token")) {
+    const params = new URL(request.url).searchParams;
+    if (params.has("token")) {
       return bad("send the seat token in a hello frame, not in the URL", 400);
     }
     // Every socket starts unbound, a seat holder's included, so a full house must never refuse the
@@ -1602,7 +1603,8 @@ export class GameRoom extends DurableObject<Env> {
     const [client, server] = [pair[0], pair[1]];
     this.ctx.acceptWebSocket(server);
     server.serializeAttachment({ power: null, at: Date.now() } satisfies Attachment);
-    this.send(server, { t: "welcome", p: this.welcome(null) });
+    // A player's client says so, and is spared the spectator's snapshot it would throw away.
+    if (!params.has("seat")) this.send(server, { t: "welcome", p: this.welcome(null) });
     return new Response(null, { status: 101, webSocket: client });
   }
 

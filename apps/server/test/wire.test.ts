@@ -9,8 +9,8 @@ import { type LedgerResponse, PROTOCOL_VERSION, type PressPage, type ReplayExten
 import { LIMITS } from "../src/room.js";
 import { Client, POWERS, create, holdAndReady, inRoom, join, nextIp, sql, start, summary, until } from "./helpers.js";
 
-const get = (path: string, token?: string) =>
-  SELF.fetch(`http://cabal${path}`, { headers: { "cf-connecting-ip": nextIp(), ...(token ? { authorization: `Bearer ${token}` } : {}) } });
+const get = (path: string, token?: string, headers: Record<string, string> = {}) =>
+  SELF.fetch(`http://cabal${path}`, { headers: { ...headers, "cf-connecting-ip": nextIp(), ...(token ? { authorization: `Bearer ${token}` } : {}) } });
 
 async function twoPlayers(settings: Record<string, unknown> = {}) {
   const ann = await create("Ann", { aiFill: true, readyAdvance: true, ...settings });
@@ -178,6 +178,26 @@ describe("what a welcome carries", () => {
     const spectator = await Client.connect(ann.gameId);
     const watching = await spectator.next("welcome");
     expect(watching.p).toMatchObject({ power: null, orders: [], defaults: [], host: ann.power });
+  });
+
+  it("spares a socket opened for a seat the spectator's welcome, and still turns a bad token away", async () => {
+    const ann = await create("Ann");
+    const open = async () => {
+      const res = await get(`/api/games/${ann.gameId}/ws?seat=1`, undefined, { upgrade: "websocket" });
+      expect(res.status).toBe(101);
+      // Not marked as seated, so a spectator's welcome would be seen here.
+      return new Client(res.webSocket!, false);
+    };
+    const seated = await open();
+    seated.send({ t: "hello", id: "h1", p: { token: ann.token } });
+    const first = await seated.next("welcome");
+    expect(first).toMatchObject({ id: "h1", p: { power: ann.power } });
+    expect(seated.has("welcome")).toBe(false);
+
+    const forged = await open();
+    forged.send({ t: "hello", p: { token: `${ann.gameId}.FRANCE.${"0".repeat(48)}` } });
+    expect((await forged.next("error")).p.code).toBe("bad_token");
+    expect((await forged.untilClosed()).code).toBe(4401);
   });
 
   it("lists every resolved phase with the centres it left, in the welcome, the results frame and the summary", async () => {
