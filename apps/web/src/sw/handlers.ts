@@ -2,7 +2,7 @@
  * The service worker's work, with the cache store and the network passed in, so it runs under
  * test without a browser. worker.ts wires it to the real events.
  */
-import { SHELL, cacheName, cacheable, classify, shellServes, staleCaches } from "./policy.js";
+import { CACHE_PREFIX, SHELL, cacheName, cacheable, classify, hashed, shellServes, staleCaches } from "./policy.js";
 
 export interface CacheLike {
   match(request: Request | string, options?: { ignoreVary?: boolean }): Promise<Response | undefined>;
@@ -30,10 +30,32 @@ export function createWorker(deps: WorkerDeps) {
   const name = cacheName(deps.version);
   const open = () => deps.caches.open(name);
 
-  /** Store this build. `cache: reload` skips the HTTP cache, so install never stores an old copy. */
+  /** A hashed file as another build's cache holds it, if one does. */
+  async function held(path: string): Promise<Response | undefined> {
+    for (const other of (await deps.caches.keys()).filter((n) => n.startsWith(CACHE_PREFIX))) {
+      const response = await (await deps.caches.open(other)).match(new URL(path, deps.origin).href, { ignoreVary: true });
+      if (response) return response;
+    }
+    return undefined;
+  }
+
+  /**
+   * Store this build. A hashed file is taken from an earlier build's cache, or from the HTTP cache
+   * the page has just filled: under the same name it is the same file. For the rest `cache: reload`
+   * skips the HTTP cache, so install never stores an old copy.
+   */
   async function install(): Promise<void> {
+    const reused: [string, Response][] = [];
+    const wanted: Request[] = [];
+    for (const path of deps.precache) {
+      const url = new URL(path, deps.origin).href;
+      const copy = hashed(path) ? await held(path) : undefined;
+      if (copy) reused.push([url, copy]);
+      else wanted.push(new Request(url, hashed(path) ? {} : { cache: "reload" }));
+    }
     const cache = await open();
-    await cache.addAll(deps.precache.map((path) => new Request(new URL(path, deps.origin).href, { cache: "reload" })));
+    await cache.addAll(wanted);
+    await Promise.all(reused.map(([url, copy]) => cache.put(url, copy)));
   }
 
   /** Remove every other build's cache. */
