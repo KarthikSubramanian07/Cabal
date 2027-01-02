@@ -77,6 +77,48 @@ describe("bringing a device and the account level", () => {
   });
 });
 
+describe("a clock that runs fast", () => {
+  const FAR = 9_000_000_000_000;
+
+  it("takes the account's time for what it sent, so it does not win over other devices for ever", async () => {
+    store.set("cabal.prefs.at", String(FAR));
+    store.set("cabal.sandbox", save(FAR, "mine"));
+    api.sync.mockResolvedValue(empty);
+    api.pushSync.mockResolvedValue({ prefs: { shortcuts: true, sound: false }, prefsAt: 700, sandbox: { savedAt: 700, body: save(FAR, "mine") } });
+    await reconcile({ ...player, savedAt: 0 });
+    expect(localPrefs().at).toBe(700);
+    expect(store.get("cabal.sandbox")).toBe(save(700, "mine"));
+
+    // Another device has moved on since: this one follows instead of sending its own again.
+    api.pushSync.mockClear();
+    api.sync.mockResolvedValue({ prefs: { sound: true }, prefsAt: 800, sandbox: { savedAt: 800, body: save(800, "theirs") } });
+    await reconcile({ ...player, savedAt: 0 });
+    expect(api.pushSync).not.toHaveBeenCalled();
+    expect(store.get("cabal.sandbox")).toBe(save(800, "theirs"));
+  });
+
+  it("keeps a change made while the last one was on its way", async () => {
+    store.set("cabal.prefs.at", String(FAR));
+    store.set("cabal.sandbox", save(FAR, "mine"));
+    api.sync.mockResolvedValue(empty);
+    api.pushSync.mockImplementation(async () => {
+      store.set("cabal.prefs.at", String(FAR + 1));
+      store.set("cabal.sandbox", save(FAR + 1, "newer"));
+      return { prefs: { shortcuts: true, sound: false }, prefsAt: 700, sandbox: { savedAt: 700, body: save(FAR, "mine") } };
+    });
+    await reconcile({ ...player, savedAt: 0 });
+    expect(localPrefs().at).toBe(FAR + 1);
+    expect(store.get("cabal.sandbox")).toBe(save(FAR + 1, "newer"));
+  });
+
+  it("writes another device's game down under the account's time, not the one that clock put in it", async () => {
+    store.set("cabal.sandbox", save(100, "old"));
+    api.sync.mockResolvedValue({ prefs: null, prefsAt: null, sandbox: { savedAt: 900, body: save(FAR, "new") } });
+    await reconcile({ ...player, savedAt: 0 });
+    expect(store.get("cabal.sandbox")).toBe(save(900, "new"));
+  });
+});
+
 describe("sending the sandbox", () => {
   it("waits for changes to settle, and does not send the game the account already has", async () => {
     vi.useFakeTimers();

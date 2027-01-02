@@ -259,6 +259,15 @@ const RECOMPUTE_STATS = `INSERT INTO player_stats
    phases_late = excluded.phases_late, kept = excluded.kept, broken = excluded.broken, void = excluded.void,
    reliability = excluded.reliability, trust = excluded.trust, updated_at = excluded.updated_at`;
 
+/** How far ahead of the server a device's clock may run before its word is not taken. */
+const CLOCK_SLACK_MS = 60_000;
+
+/**
+ * When a device says it wrote something. The latest write wins, so a time from a clock far ahead
+ * would shut out every other device until that day came: such a write counts as made now.
+ */
+const honestTime = (at: number, now: number): number => (at > now + CLOCK_SLACK_MS ? now : at);
+
 export class D1Index implements GameIndex, PlayerStore {
   constructor(
     private readonly db: D1Database,
@@ -706,6 +715,7 @@ export class D1Index implements GameIndex, PlayerStore {
   }
 
   async sync(playerId: string): Promise<SyncResponse> {
+    const now = Date.now();
     const row = await this.db
       .prepare("SELECT prefs_json, prefs_at, sandbox, sandbox_at FROM player_sync WHERE player_id = ?")
       .bind(playerId)
@@ -721,22 +731,25 @@ export class D1Index implements GameIndex, PlayerStore {
     }
     return {
       prefs,
-      prefsAt: prefs ? (row?.prefs_at ?? null) : null,
-      sandbox: row?.sandbox && row.sandbox_at !== null ? { savedAt: row.sandbox_at, body: row.sandbox } : null,
+      prefsAt: prefs && row?.prefs_at != null ? honestTime(row.prefs_at, now) : null,
+      sandbox: row?.sandbox && row.sandbox_at !== null ? { savedAt: honestTime(row.sandbox_at, now), body: row.sandbox } : null,
     };
   }
 
   async pushSync(playerId: string, update: SyncRequest): Promise<SyncResponse> {
     const writes: D1PreparedStatement[] = [];
+    const now = Date.now();
+    // A time already stored from far ahead gives way too.
+    const ahead = now + CLOCK_SLACK_MS;
     if (update.prefs) {
       writes.push(
         this.db
           .prepare(
             `INSERT INTO player_sync (player_id, prefs_json, prefs_at) VALUES (?, ?, ?)
              ON CONFLICT(player_id) DO UPDATE SET prefs_json = excluded.prefs_json, prefs_at = excluded.prefs_at
-             WHERE player_sync.prefs_at IS NULL OR player_sync.prefs_at < excluded.prefs_at`,
+             WHERE player_sync.prefs_at IS NULL OR player_sync.prefs_at < excluded.prefs_at OR player_sync.prefs_at > ?`,
           )
-          .bind(playerId, JSON.stringify(update.prefs.value), update.prefs.at),
+          .bind(playerId, JSON.stringify(update.prefs.value), honestTime(update.prefs.at, now), ahead),
       );
     }
     if (update.sandbox) {
@@ -748,10 +761,10 @@ export class D1Index implements GameIndex, PlayerStore {
           .prepare(
             `INSERT INTO player_sync (player_id, sandbox, sandbox_at) VALUES (?, ?, ?)
              ON CONFLICT(player_id) DO UPDATE SET sandbox = excluded.sandbox, sandbox_at = excluded.sandbox_at
-             WHERE player_sync.sandbox_at IS NULL OR player_sync.sandbox_at < excluded.sandbox_at`,
+             WHERE player_sync.sandbox_at IS NULL OR player_sync.sandbox_at < excluded.sandbox_at OR player_sync.sandbox_at > ?`,
           )
           // A cleared game keeps its time, so an older copy from a device still catching up is not kept.
-          .bind(playerId, cleared ? null : body, at),
+          .bind(playerId, cleared ? null : body, honestTime(at, now), ahead),
       );
     }
     if (writes.length > 0) await this.db.batch(writes);
