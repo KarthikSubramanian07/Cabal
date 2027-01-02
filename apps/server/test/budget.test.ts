@@ -9,7 +9,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import type { AgentTurn, Env } from "../src/env.js";
 import { CLAUDE_BUDGET, type Registry } from "../src/registry.js";
 import { LIMITS } from "../src/room.js";
-import { Client, type Seat, create, inRoom, registry, sleep, sql, start, summary, until, untilIndexed, untilStatus } from "./helpers.js";
+import { Client, type Seat, call, create, createAs, fireAlarm, inRoom, newPlayer, registry, sleep, sql, start, summary, until, untilIndexed, untilStatus } from "./helpers.js";
 
 const limits = (over: Partial<Pick<Env, "CLAUDE_USD_PER_DAY" | "CLAUDE_ACTIVE_GAMES">>) =>
   runInDurableObject(registry(), (instance: Registry) => {
@@ -51,6 +51,33 @@ describe("the index as the budget's keeper", () => {
     // A game that has ended does not come back for more.
     expect(await ask("PLAY01")).toEqual({ admitted: false, reason: "claude_game_over" });
     expect(await registry().claudeBudget(DAY)).toMatchObject({ activeGames: 2, maxActiveGames: 2, committedUsd: 12 });
+  });
+
+  it("frees the place of a lobby that was admitted and never began, whether it expires or its players delete their accounts", async () => {
+    await limits({ CLAUDE_ACTIVE_GAMES: "1000", CLAUDE_USD_PER_DAY: "100000" });
+    const admittedLobby = async (gameId: string) => {
+      expect((await registry().admitClaudeGame({ gameId, capMicros: 5 * USD, now: Date.now() })).admitted).toBe(true);
+      await inRoom(gameId, (room) => {
+        (room.meta as unknown as { claudeAdmission: string }).claudeAdmission = "admitted";
+        room.kv.put("meta", room.meta);
+      });
+    };
+    const over = (gameId: string) =>
+      until(async () => (await registry().admitClaudeGame({ gameId, capMicros: 5 * USD, now: Date.now() })).reason === "claude_game_over", "the place to be freed", 3000);
+
+    const expired = await create("Ann");
+    await admittedLobby(expired.gameId);
+    await inRoom(expired.gameId, (room) => {
+      (room.meta as unknown as { createdAt: number }).createdAt = Date.now() - 8 * 24 * 3600_000;
+    });
+    await fireAlarm(expired.gameId);
+    await over(expired.gameId);
+
+    const bob = await newPlayer();
+    const emptied = await createAs(bob.secret);
+    await admittedLobby(emptied.gameId);
+    await call("/api/me", bob.secret, { method: "DELETE", body: JSON.stringify({ handle: bob.player.handle }) });
+    await over(emptied.gameId);
   });
 
   it("holds a daily budget: a game commits its whole cap, and hands back what it did not spend", async () => {

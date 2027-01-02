@@ -783,7 +783,7 @@ export class GameRoom extends DurableObject<Env> {
       if (this.outboxAt !== null && now >= this.outboxAt) await this.flushOutbox();
       const meta = this.meta;
       if (meta.status === "lobby" && now >= meta.createdAt + LOBBY_TTL_MS) {
-        this.atomic(() => this.conclude("abandoned", [], "lobby_expired", false));
+        this.atomic(() => this.conclude("abandoned", [], "lobby_expired"));
       } else if (meta.status === "paused" && meta.pause && now >= meta.pause.until) {
         this.atomic(() => this.resume("timeout"));
         this.advance();
@@ -1116,7 +1116,7 @@ export class GameRoom extends DurableObject<Env> {
       if (status === "lobby") {
         const seated = this.seats().filter((s) => s.kind === "human");
         if (seated.length === 0) {
-          this.conclude("abandoned", [], "lobby_emptied", false);
+          this.conclude("abandoned", [], "lobby_emptied");
           return;
         }
         // The host left: whoever sat down first after them can start the game now.
@@ -3165,7 +3165,7 @@ export class GameRoom extends DurableObject<Env> {
    * outbox entry and queues the closing frames. Runs inside the caller's transaction. The hand-off
    * itself happens afterwards, so a slow or failing Registry can never delay the last broadcast.
    */
-  private conclude(result: GameResult, sharers: PowerName[], reason: string, index = true): void {
+  private conclude(result: GameResult, sharers: PowerName[], reason: string): void {
     const meta = this.meta!;
     const game = this.game!;
     const state = game.state();
@@ -3190,7 +3190,10 @@ export class GameRoom extends DurableObject<Env> {
     meta.finished = { result, winners, scores, reason };
     this.sql.exec("UPDATE seats SET ready = 0");
     this.kv.put("saved", game.toSaved(meta.id));
-    if (index) {
+    // A lobby that never started has nothing to report, unless the index holds something open for it:
+    // a seat on a signed-in player's list, or a place under the Claude budget.
+    const unstarted = reason === "lobby_expired" || reason === "lobby_emptied";
+    if (!unstarted || meta.claudeAdmission === "admitted" || this.seats().some((s) => s.player_id !== null)) {
       const record: GameRecord = {
         gameId: meta.id,
         result,
@@ -3224,8 +3227,7 @@ export class GameRoom extends DurableObject<Env> {
     this.broadcast({ t: "finished", p: { result, winners, scores, reason } }, "ALL");
     this.broadcastState();
     this.log(result === "abandoned" ? "game_abandoned" : "game_finished", { result, reason, winners });
-    // A lobby that never started has nothing to report.
-    if (reason !== "lobby_expired" && reason !== "lobby_emptied") {
+    if (!unstarted) {
       const away = this.awayPlayers().map((seat) => seat.player_id!);
       if (away.length > 0) this.notices.push(notices.finished(meta.id, away, result, winners, reason));
     }
