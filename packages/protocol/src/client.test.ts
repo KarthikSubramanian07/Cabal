@@ -446,6 +446,49 @@ describe("reconnecting on request", () => {
   });
 });
 
+describe("waking in the foreground", () => {
+  it("asks an open socket to answer at once, and dials again when it does not", async () => {
+    const h = harness({ token: "ABCDEF.FRANCE.secret", heartbeatMs: 25_000 });
+    void h.socket.start();
+    const ws = await h.bind(1);
+    h.socket.wake();
+    expect(ws.sent.filter((s) => s === "ping")).toHaveLength(1);
+    h.time.advance(4_000);
+    expect(ws.closedWith?.code).toBe(4000);
+    await h.bind(1);
+    expect(h.sockets).toHaveLength(2);
+    expect(h.socket.status).toBe("open");
+  });
+
+  it("keeps a socket that answers, and its heartbeat", async () => {
+    const h = harness({ token: "ABCDEF.FRANCE.secret", heartbeatMs: 25_000 });
+    void h.socket.start();
+    const ws = await h.bind(1);
+    h.socket.wake();
+    h.socket.wake();
+    ws.push("pong");
+    h.time.advance(24_000);
+    expect(ws.closedWith).toBeNull();
+    h.time.advance(1_000);
+    expect(ws.sent.filter((s) => s === "ping")).toHaveLength(3);
+  });
+
+  it("dials at once when a retry is waiting, and never after the server's final no", async () => {
+    const h = harness();
+    void h.socket.start().catch(() => undefined);
+    const ws = await h.bind(1);
+    ws.drop();
+    expect(h.socket.status).toBe("waiting");
+    h.socket.wake();
+    const second = await h.bind(1);
+    second.drop(4401, "refused");
+    h.socket.wake();
+    await flush();
+    expect(h.sockets).toHaveLength(2);
+    expect(h.socket.status).toBe("closed");
+  });
+});
+
 describe("createApi", () => {
   it("sends seat tokens as bearer headers, parses what comes back and turns failures into ApiError", async () => {
     const calls: { url: string; init: RequestInit | undefined }[] = [];

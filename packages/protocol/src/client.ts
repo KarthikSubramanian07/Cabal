@@ -79,6 +79,9 @@ export type Welcome = Frame<"welcome">["p"];
  */
 export type ConnectionStatus = "idle" | "connecting" | "open" | "waiting" | "closed";
 
+/** How long `wake` waits for a pong: someone is looking, and a wrong guess costs only a fresh dial. */
+const WAKE_PONG_MS = 4_000;
+
 /** Close codes after which reconnecting cannot help: the credential or the seat is gone. */
 export const FATAL_CLOSE_CODES: readonly number[] = [4001, 4401, 4429];
 
@@ -213,8 +216,8 @@ export class CabalSocket {
 
   /**
    * Drop the current connection and dial again now, whatever the backoff had grown to: for a
-   * person's "reconnect now", the network coming back and the tab returning to the foreground.
-   * Any retry already waiting is cancelled, so presses never stack up timers.
+   * person's "reconnect now" and the network coming back. Any retry already waiting is cancelled,
+   * so presses never stack up timers.
    */
   reconnect(): void {
     if (this.status === "closed") return;
@@ -229,6 +232,16 @@ export class CabalSocket {
     this.retryTimer = null;
     this.attempt = 0;
     void this.open();
+  }
+
+  /**
+   * The tab is back in the foreground. Its timers were held back and its connection may have died
+   * without a word, so dial at once if a retry is waiting, and otherwise ask the open socket to
+   * answer now rather than at the next heartbeat.
+   */
+  wake(): void {
+    if (this.status === "waiting") this.reconnect();
+    else this.ping(WAKE_PONG_MS, () => this.reconnect());
   }
 
   /** The server's clock, as best this client knows it. Use it for deadline countdowns. */
@@ -442,25 +455,31 @@ export class CabalSocket {
     const every = this.options.heartbeatMs ?? 25_000;
     if (every <= 0) return;
     const beat = () => {
-      const ws = this.ws;
-      if (!ws || ws.readyState !== OPEN) return;
-      try {
-        ws.send("ping");
-      } catch {
-        return;
-      }
-      this.pongTimer = this.setTimer(() => {
-        // No pong: the connection is dead even if nobody has told us so.
+      const sent = this.ping(this.options.pongTimeoutMs ?? 10_000, (ws) => {
         try {
           ws.close(4000, "pong timeout");
         } catch {
           // already closed
         }
         if (this.ws === ws) this.dropped();
-      }, this.options.pongTimeoutMs ?? 10_000);
-      this.pingTimer = this.setTimer(beat, every);
+      });
+      if (sent) this.pingTimer = this.setTimer(beat, every);
     };
     this.pingTimer = this.setTimer(beat, every);
+  }
+
+  /** Ask the open socket for a pong. Without one in `timeoutMs` it is dead, even if nobody has told us so. */
+  private ping(timeoutMs: number, dead: (ws: SocketLike) => void): boolean {
+    const ws = this.ws;
+    if (!ws || ws.readyState !== OPEN) return false;
+    try {
+      ws.send("ping");
+    } catch {
+      return false;
+    }
+    this.clearTimer(this.pongTimer);
+    this.pongTimer = this.setTimer(() => dead(ws), timeoutMs);
+    return true;
   }
 
   private stopHeartbeat(): void {

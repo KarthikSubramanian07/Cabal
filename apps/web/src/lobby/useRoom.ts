@@ -166,8 +166,16 @@ export function useRoom(code: string): Room {
   // The network is back: dial at once rather than wait out a grown backoff.
   useEffect(() => {
     const up = () => socket.current?.reconnect();
+    // A phone that slept can hold a socket that died without saying so.
+    const visible = () => {
+      if (document.visibilityState === "visible") socket.current?.wake();
+    };
     window.addEventListener("online", up);
-    return () => window.removeEventListener("online", up);
+    document.addEventListener("visibilitychange", visible);
+    return () => {
+      window.removeEventListener("online", up);
+      document.removeEventListener("visibilitychange", visible);
+    };
   }, []);
 
   const join = useCallback(
