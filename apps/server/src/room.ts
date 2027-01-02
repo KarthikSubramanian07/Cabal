@@ -1073,10 +1073,12 @@ export class GameRoom extends DurableObject<Env> {
             LIMITS.vacantAfter,
             seat.power,
           );
+          // Whoever takes the seat next has agreed to nothing.
+          this.sql.exec("DELETE FROM votes WHERE power = ?", seat.power);
           // Where the table fills seats with AI the bot takes the ghost's turn at once, so the phase
-          // never waits on a player who is not coming back.
+          // never waits on a player who is not coming back, a paused one included once it resumes.
           const ghost = this.seat(seat.power)!;
-          if (status === "active" && this.autopilot(ghost) && canAct(this.game!, seat.power)) {
+          if (this.autopilot(ghost) && canAct(this.game!, seat.power)) {
             const phase = this.game!.phase();
             this.writeOrders(phase, seat.power, this.brain().orders(this.game!, seat.power, this.meta!.id), "bot");
             this.sql.exec("UPDATE seats SET ready = 1 WHERE power = ?", seat.power);
@@ -1131,6 +1133,8 @@ export class GameRoom extends DurableObject<Env> {
     });
     for (const seat of held) this.closeSeatSockets(seat.power, 4001, "seat reassigned");
     if (held.length > 0) this.touchListing();
+    // Their agreement is no longer needed: everybody left may already have voted for a draw.
+    if ((status === "active" || status === "paused") && held.length > 0) this.tallyDraw();
     if (status === "active" && held.length > 0) this.advance();
     this.log("player_departed", { seats: held.map((s) => s.power), status });
     return { gameId: meta.id, seats: held.map((s) => s.power), unplayed: status === "lobby" };
@@ -2545,16 +2549,28 @@ export class GameRoom extends DurableObject<Env> {
     const before = this.sql.exec<{ value: number; include_json: string | null }>("SELECT value, include_json FROM votes WHERE power = ? AND kind = 'draw'", power).toArray()[0];
     if (before && before.value === (value ? 1 : 0) && before.include_json === chosen) return; // unchanged: no write, no broadcast
     if (!this.spendChange(power)) return this.send(ws, { t: "error", id, p: TOO_MANY_CHANGES });
+    const recorded = this.tallyDraw(() =>
+      this.sql.exec(
+        "INSERT INTO votes (power, kind, value, include_json) VALUES (?, 'draw', ?, ?) ON CONFLICT(power, kind) DO UPDATE SET value = excluded.value, include_json = excluded.include_json",
+        power,
+        value ? 1 : 0,
+        chosen,
+      ),
+    );
+    if (!recorded) this.send(ws, { t: "error", id, p: { code: "internal", message: "the vote could not be recorded; try again" } });
+  }
+
+  /**
+   * Announce the vote as it stands, after `change` if one is given, and end the game if everybody
+   * whose agreement is needed has given it. False when it failed, and then nothing has changed.
+   */
+  private tallyDraw(change?: () => void): boolean {
+    const meta = this.meta!;
     const game = this.game!;
     const snapshot = game.toSaved(meta.id);
     try {
       this.atomic(() => {
-        this.sql.exec(
-          "INSERT INTO votes (power, kind, value, include_json) VALUES (?, 'draw', ?, ?) ON CONFLICT(power, kind) DO UPDATE SET value = excluded.value, include_json = excluded.include_json",
-          power,
-          value ? 1 : 0,
-          chosen,
-        );
+        change?.();
         this.broadcastVotes();
         const cast = this.ballots();
         const required = this.requiredVoters();
@@ -2565,10 +2581,12 @@ export class GameRoom extends DurableObject<Env> {
         if (proposals.size !== 1) return; // everybody wants a draw, but not the same one
         const agreed = ballots[0]!.include;
         // Whoever has no vote now (a voter may have lapsed since the proposal was made) shares.
-        const sharers = agreed ? [...survivors].filter((p) => agreed.includes(p) || !required.includes(p)) : [...survivors];
+        const survivors = this.seats().filter((s) => s.eliminated === 0).map((s) => s.power);
+        const sharers = agreed ? survivors.filter((p) => agreed.includes(p) || !required.includes(p)) : survivors;
         game.declareDraw();
         this.conclude("draw", sharers, "vote");
       });
+      return true;
     } catch (error) {
       // Storage rolled back; the engine may already have been told the game is drawn. Put it back.
       this.game = restoreGame(Game, snapshot, meta.settings.rulebook);
@@ -2578,7 +2596,7 @@ export class GameRoom extends DurableObject<Env> {
         // already freed
       }
       this.log("vote_failed", { error: String(error) }, "error");
-      this.send(ws, { t: "error", id, p: { code: "internal", message: "the vote could not be recorded; try again" } });
+      return false;
     }
   }
 

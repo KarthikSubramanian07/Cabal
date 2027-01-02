@@ -7,7 +7,7 @@ import { DeleteMeResponse, type GameRecord, GameSettings, PlayerProfile } from "
 import { DELETED_HANDLE_HOLD_MS, handleKey } from "../src/handles.js";
 import { ACCOUNTS_FRESH_MS, LIMITS } from "../src/room.js";
 import { hashToken } from "../src/tokens.js";
-import { Client, call, createAs, inRoom, index, inviteSubstitute, joinAs, newPlayer, serverEnv, sql, start, summary, until } from "./helpers.js";
+import { Client, call, createAs, inRoom, index, inviteSubstitute, joinAs, newPlayer, serverEnv, sql, start, summary, until, untilPhase, untilStatus } from "./helpers.js";
 
 const db = () => serverEnv.DB!;
 const POWERS = ["AUSTRIA", "ENGLAND", "FRANCE", "GERMANY", "ITALY", "RUSSIA", "TURKEY"] as const;
@@ -201,6 +201,61 @@ describe("deleting an account", () => {
     const s = await summary(table.gameId);
     expect(s.status).toBe("abandoned");
     expect(s.finished).toMatchObject({ result: "abandoned", reason: "lobby_emptied" });
+  });
+
+  it("takes the departed player's ballot with them, and calls the draw everyone left has agreed to", async () => {
+    const [ann, bob] = await Promise.all([newPlayer(), newPlayer()]);
+    const table = await createAs(ann.secret, { aiFill: true });
+    const bobSeat = (await (await joinAs(bob.secret, table.gameId)).json()) as { gameId: string; token: string; power: string };
+    expect((await start({ ...table })).status).toBe(200);
+    const a = await Client.connect(table.gameId, table.token);
+    const b = await Client.connect(table.gameId, bobSeat.token);
+    await a.next("welcome");
+    await b.next("welcome");
+    b.send({ t: "vote", p: { kind: "draw", value: false } });
+    await a.next("votes");
+    a.send({ t: "vote", p: { kind: "draw", value: true } });
+    await a.next("votes", (m) => m.p.cast === 2);
+
+    await deleted(bob.secret, bob.player.handle);
+    expect((await a.next("votes")).p).toMatchObject({ required: [table.power], draw: [{ power: table.power, value: true }], cast: 1, yes: 1 });
+    expect((await a.next("finished")).p).toMatchObject({ result: "draw", reason: "vote" });
+    expect((await summary(table.gameId)).status).toBe("finished");
+  });
+
+  it("calls no draw when a voter leaves and somebody still has to agree", async () => {
+    const [ann, bob, cat] = await Promise.all([newPlayer(), newPlayer(), newPlayer()]);
+    const table = await createAs(ann.secret, { aiFill: true });
+    await joinAs(bob.secret, table.gameId);
+    const catSeat = (await (await joinAs(cat.secret, table.gameId)).json()) as { power: string };
+    await start({ ...table });
+    const a = await Client.connect(table.gameId, table.token);
+    await a.next("welcome");
+    a.send({ t: "vote", p: { kind: "draw", value: true } });
+    await a.next("votes");
+    await deleted(bob.secret, bob.player.handle);
+    expect((await a.next("votes")).p).toMatchObject({ required: [table.power, catSeat.power].sort(), cast: 1, yes: 1 });
+    expect((await summary(table.gameId)).status).toBe("active");
+  });
+
+  it("files the bot's orders for a seat deleted while a live game is paused, so the phase need not wait out its clock", async () => {
+    const [ann, bob] = await Promise.all([newPlayer(), newPlayer()]);
+    const table = await createAs(ann.secret, { aiFill: true, pacing: "live" });
+    const bobSeat = (await (await joinAs(bob.secret, table.gameId)).json()) as { power: string };
+    await start({ ...table });
+    const gone = await Client.connect(table.gameId, table.token);
+    await gone.next("welcome");
+    gone.close();
+    await untilStatus(table.gameId, "paused");
+    await deleted(bob.secret, bob.player.handle);
+    expect((await summary(table.gameId)).seats.find((s) => s.power === bobSeat.power)).toMatchObject({ autopilot: true, submitted: true, ready: true });
+
+    const a = await Client.connect(table.gameId, table.token);
+    const units = (await a.next("welcome")).p.state.units[table.power]!;
+    a.send({ t: "orders.set", p: { phase: "S1901M", orders: units.map((u) => `${u} H`) } });
+    a.send({ t: "ready", p: { phase: "S1901M", ready: true } });
+    await untilPhase(table.gameId, "F1901M");
+    a.close();
   });
 
   it("leaves a ghost at a running game's seat: civil disorder, vacant for a substitute, played by the bot", async () => {
