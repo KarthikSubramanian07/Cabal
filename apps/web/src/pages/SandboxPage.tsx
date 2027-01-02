@@ -145,7 +145,7 @@ function Table({ sb }: { sb: Sandbox }) {
   // An undo, a new game or an import can leave `viewing` pointing past the end of the history.
   useEffect(() => {
     if (viewing !== null && viewing >= sb.history.length) view(null);
-  }, [viewing, sb.history.length]);
+  }, [viewing, sb.history.length, view]);
   const record = viewing !== null ? sb.history[viewing] : undefined;
   /** The live phase is on the board and can take orders. */
   const playing = !record && sb.status === "active";
@@ -264,7 +264,7 @@ function Table({ sb }: { sb: Sandbox }) {
       view(sb.history.length);
       announce(describeOutcome(outcome, given));
     }
-  }, [sb, cancel, announce]);
+  }, [sb, cancel, announce, view]);
 
   const undo = useCallback(() => {
     sb.undo();
@@ -272,7 +272,7 @@ function Table({ sb }: { sb: Sandbox }) {
     view(null);
     cancel();
     announce("Last phase undone.");
-  }, [sb, cancel, announce]);
+  }, [sb, cancel, announce, view]);
 
   /** Every legal order on the board, to suggest while an order is typed. */
   const suggestions = useMemo<Suggestion[]>(
@@ -328,7 +328,7 @@ function Table({ sb }: { sb: Sandbox }) {
     setActive("FRANCE");
     cancel();
     announce("New game started: Spring 1901 movement.");
-  }, [sb, cancel, announce, setActive]);
+  }, [sb, cancel, announce, setActive, view]);
 
   const touched = sb.history.length > 0 || Object.values(sb.orders).some((o) => Object.keys(o).length > 0);
 
@@ -529,7 +529,7 @@ function Table({ sb }: { sb: Sandbox }) {
             afterIds: sb.units.phases[viewing + 1] ?? sb.units.live,
           }
         : undefined,
-    [record, viewing, sb.units, sketchPlay, prediction, sb.state],
+    [record, viewing, sb.history, sb.units, sketchPlay, prediction, sb.state],
   );
   /** The phase whose choreography has finished (or was skipped). */
   const [settled, setSettled] = useState<string | null>(null);

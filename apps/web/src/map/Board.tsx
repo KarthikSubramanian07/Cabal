@@ -864,13 +864,14 @@ export function Board({
     e.preventDefault();
     zoomBy(Math.exp(-e.deltaY * 0.01), toBoard(e.clientX, e.clientY, view));
   };
+  const framed = measuredFrame !== null;
   useEffect(() => {
     const svg = svgRef.current;
     if (!svg) return;
     const listener = (e: globalThis.WheelEvent) => wheel.current(e);
     svg.addEventListener("wheel", listener, { passive: false });
     return () => svg.removeEventListener("wheel", listener);
-  }, [measuredFrame !== null]);
+  }, [framed]);
 
   const whole = isWholeView(full, frame, view);
 

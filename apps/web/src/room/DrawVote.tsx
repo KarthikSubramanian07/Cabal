@@ -34,9 +34,11 @@ export function DrawVote({
   const [include, setInclude] = useState<PowerName[]>(() => mine?.include ?? alive);
   const [note, setNote] = useState<string | null>(null);
 
+  /** The names on the ballot as text: each frame brings a new list, often with the same names in it. */
+  const filed = mine?.include?.join();
   useEffect(() => {
-    if (mine?.include) setInclude(mine.include);
-  }, [mine?.include?.join()]);
+    if (filed !== undefined) setInclude(filed.split(",").filter(Boolean) as PowerName[]);
+  }, [filed]);
 
   function cast(value: boolean) {
     const named = !settings.dias && value ? [...new Set([...include, ...locked])].filter((p) => alive.includes(p)) : undefined;
